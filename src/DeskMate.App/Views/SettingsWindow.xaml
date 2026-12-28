@@ -18,22 +18,34 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- 左侧导航 -->
+        <!-- 左侧导航（带图标，层次更清晰） -->
         <StackPanel Grid.Column="0" Margin="0,0,14,0">
-            <TextBlock Text="DeskMate 设置" Style="{StaticResource TitleTextStyle}" Margin="4,4,0,16" />
+            <TextBlock Text="DeskMate 设置" Style="{StaticResource TitleTextStyle}" Margin="6,4,0,16" />
 
             <RadioButton Style="{StaticResource NavItemStyle}"
-                         Content="通用"
                          IsChecked="{Binding IsGeneralPage, Mode=OneWay}"
-                         Command="{Binding ShowGeneralCommand}" />
+                         Command="{Binding ShowGeneralCommand}">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <TextBlock Text="通用" VerticalAlignment="Center" />
+                </StackPanel>
+            </RadioButton>
             <RadioButton Style="{StaticResource NavItemStyle}"
-                         Content="外观"
                          IsChecked="{Binding IsAppearancePage, Mode=OneWay}"
-                         Command="{Binding ShowAppearanceCommand}" />
+                         Command="{Binding ShowAppearanceCommand}">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE771;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <TextBlock Text="外观" VerticalAlignment="Center" />
+                </StackPanel>
+            </RadioButton>
             <RadioButton Style="{StaticResource NavItemStyle}"
-                         Content="数据"
                          IsChecked="{Binding IsDataPage, Mode=OneWay}"
-                         Command="{Binding ShowDataCommand}" />
+                         Command="{Binding ShowDataCommand}">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8F1;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <TextBlock Text="数据" VerticalAlignment="Center" />
+                </StackPanel>
+            </RadioButton>
         </StackPanel>
 
         <!-- 右侧内容 -->
@@ -53,10 +65,31 @@
                                       Margin="0,14,0,0"
                                       IsChecked="{Binding AutoStartEnabled, Mode=TwoWay}" />
 
+                            <CheckBox Content="显示桌面音乐小组件"
+                                      Style="{StaticResource CheckStyle}"
+                                      Margin="0,10,0,0"
+                                      ToolTip="贴在桌面层、全屏自动让位，支持封面、歌词与右上角置顶图钉"
+                                      IsChecked="{Binding MediaWidgetEnabled, Mode=TwoWay}" />
+                            <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                       Margin="0,3,0,0"
+                                       Text="贴在桌面层显示封面与歌词，右上角支持置顶图钉。" />
+
+                            <CheckBox Content="显示桌面便签小卡片"
+                                      Style="{StaticResource CheckStyle}"
+                                      Margin="0,10,0,0"
+                                      ToolTip="轻量桌面待办便签，支持顶部小横线拖动、置顶图钉，内容自动保存"
+                                      IsChecked="{Binding StickyNoteEnabled, Mode=TwoWay}" />
+
+                            <CheckBox Content="显示系统监控小组件（CPU / 内存 / GPU）"
+                                      Style="{StaticResource CheckStyle}"
+                                      Margin="0,10,0,0"
+                                      ToolTip="实时监控 CPU、内存、GPU 使用率，带历史曲线与一键优化内存"
+                                      IsChecked="{Binding SystemMonitorEnabled, Mode=TwoWay}" />
+
                             <TextBlock Text="全局快捷键" Style="{StaticResource BodyTextStyle}" Margin="0,18,0,6" />
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
                                        Margin="0,0,0,8"
-                                       Text="点一下输入框、再按下想要的组合键就能改（必须带 Ctrl / Alt / Shift / Win 之一）；按 Esc 取消，点「不绑定」清掉。搜索、启动台、文件夹面板各一个，互不影响。" />
+                                       Text="点击输入框后按下组合键即可修改（须包含 Ctrl / Alt / Shift / Win），Esc 取消。" />
 
                             <DockPanel Margin="0,3">
                                 <Button DockPanel.Dock="Right"
@@ -130,16 +163,33 @@
                                        Text="捕获中：按下组合键即可设置，Esc 取消"
                                        Visibility="{Binding IsCapturingFolder, Converter={StaticResource BoolToVis}}" />
 
+                            <DockPanel Margin="0,3">
+                                <Button DockPanel.Dock="Right"
+                                        Content="不绑定"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Margin="10,0,0,0"
+                                        Command="{Binding ClearHotkeySlotCommand}"
+                                        CommandParameter="pin" />
+                                <TextBlock DockPanel.Dock="Left"
+                                           Width="92"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource BodyTextStyle}"
+                                           Text="窗口置顶" />
+                                <TextBox Style="{StaticResource FieldTextBoxStyle}"
+                                         Tag="pin"
+                                         IsReadOnly="True"
+                                         Cursor="Hand"
+                                         Text="{Binding PinWindowHotkeyDisplay, Mode=OneWay}"
+                                         PreviewMouseLeftButtonDown="OnHotkeyBoxClick" />
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       Text="捕获中：按下组合键即可设置，Esc 取消"
+                                       Visibility="{Binding IsCapturingPin, Converter={StaticResource BoolToVis}}" />
+
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
                                        Margin="0,6,0,0"
-                                       Text="启动台与文件夹面板默认不绑定，免得未经同意就抢走系统按键；不绑也能从 Dock 和托盘菜单进入。注册失败时托盘菜单里的「打开搜索」仍然是入口。" />
-
-                            <TextBlock Text="语言" Style="{StaticResource BodyTextStyle}" Margin="0,18,0,6" />
-                            <ComboBox Style="{StaticResource ComboStyle}"
-                                      Width="220"
-                                      HorizontalAlignment="Left"
-                                      IsEnabled="False"
-                                      Text="简体中文（v1.0 仅此一种）" />
+                                       Text="启动台与文件夹面板默认不绑定快捷键，也可随时通过 Dock 与托盘菜单打开。" />
                         </StackPanel>
                     </Border>
 
@@ -149,7 +199,7 @@
 
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
                                        Margin="0,6,0,10"
-                                       Text="这个文件夹里的 .lnk 与 .exe 会自动出现在启动台；启动台里点「＋ 添加应用」也是往这里放快捷方式。只能设置一个文件夹，留空则使用默认目录。" />
+                                       Text="扫描该目录中的 .lnk 与 .exe 到启动台（留空则使用默认目录）。" />
 
                             <TextBox Style="{StaticResource FieldTextBoxStyle}"
                                      IsReadOnly="True"
@@ -168,6 +218,92 @@
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
                                        Margin="0,10,0,0"
                                        Text="手动移除（右键「不在启动台显示」）的应用不会被自动同步加回来；需要时在启动台的「已隐藏」页恢复。" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource CardStyle}" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="便签 AI 润色" Style="{StaticResource SectionTextStyle}" />
+                            <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                       Margin="0,6,0,10"
+                                       Text="兼容 OpenAI Chat Completions 协议，支持 DeepSeek、OpenAI、硅基流动、通义千问及本地 Ollama。配置后可在便签右下角点击「AI 润色」。" />
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <TextBlock Text="快捷预设："
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource CaptionTextStyle}"
+                                           Margin="0,0,6,0" />
+                                <Button Content="DeepSeek"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Padding="10,4"
+                                        Margin="0,0,6,0"
+                                        Command="{Binding ApplyAiPresetCommand}"
+                                        CommandParameter="deepseek" />
+                                <Button Content="OpenAI"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Padding="10,4"
+                                        Margin="0,0,6,0"
+                                        Command="{Binding ApplyAiPresetCommand}"
+                                        CommandParameter="openai" />
+                                <Button Content="硅基流动"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Padding="10,4"
+                                        Margin="0,0,6,0"
+                                        Command="{Binding ApplyAiPresetCommand}"
+                                        CommandParameter="siliconflow" />
+                                <Button Content="Ollama 本地"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Padding="10,4"
+                                        Command="{Binding ApplyAiPresetCommand}"
+                                        CommandParameter="ollama" />
+                            </StackPanel>
+
+                            <DockPanel Margin="0,4">
+                                <TextBlock DockPanel.Dock="Left"
+                                           Width="92"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource BodyTextStyle}"
+                                           Text="接口地址" />
+                                <TextBox Style="{StaticResource FieldTextBoxStyle}"
+                                         Text="{Binding AiApiBaseUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </DockPanel>
+
+                            <DockPanel Margin="0,4">
+                                <TextBlock DockPanel.Dock="Left"
+                                           Width="92"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource BodyTextStyle}"
+                                           Text="API Key" />
+                                <Button x:Name="ToggleApiKeyButton"
+                                        DockPanel.Dock="Right"
+                                        Content="&#xE7B3;"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Margin="6,0,0,0"
+                                        ToolTip="显示 / 隐藏 API Key"
+                                        Click="OnToggleApiKeyClick" />
+                                <Grid>
+                                    <PasswordBox x:Name="AiApiKeyPasswordBox"
+                                                 PasswordChanged="OnAiApiKeyPasswordChanged" />
+                                    <TextBox x:Name="AiApiKeyPlainBox"
+                                             Style="{StaticResource FieldTextBoxStyle}"
+                                             Visibility="Collapsed"
+                                             Text="{Binding AiApiKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                </Grid>
+                            </DockPanel>
+
+                            <DockPanel Margin="0,4">
+                                <TextBlock DockPanel.Dock="Left"
+                                           Width="92"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource BodyTextStyle}"
+                                           Text="模型名称" />
+                                <TextBox Style="{StaticResource FieldTextBoxStyle}"
+                                         Text="{Binding AiModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </DockPanel>
+
+                            <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                       Margin="0,6,0,0"
+                                       Text="本地接口（localhost / 127.0.0.1）如 Ollama 可留空 API Key；配置仅保存在本机 config.json。" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -218,9 +354,9 @@
 
                     <Border Style="{StaticResource CardStyle}" Margin="0,14,0,0">
                         <StackPanel>
-                            <TextBlock Text="Dock 细节" Style="{StaticResource SectionTextStyle}" />
+                            <TextBlock Text="Dock 外观" Style="{StaticResource SectionTextStyle}" />
 
-                            <Grid Margin="0,16,0,0">
+                            <Grid Margin="0,14,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130" />
                                     <ColumnDefinition Width="*" />
@@ -240,8 +376,6 @@
                                            VerticalAlignment="Center" />
                             </Grid>
 
-                            <!-- 三档就在滑条下面：多数人只想「大一点 / 小一点」，不想读像素。
-                                 亮不亮判的是 DockIconSize 真等于那个值，所以滑条拖到 44 时「中」跟着亮。 -->
                             <StackPanel Orientation="Horizontal" Margin="130,10,0,0">
                                 <RadioButton Style="{StaticResource TabPillStyle}"
                                              Content="小"
@@ -289,30 +423,65 @@
 
                             <CheckBox Content="毛玻璃（柔和边框近似）"
                                       Style="{StaticResource CheckStyle}"
-                                      Margin="0,18,0,0"
+                                      Margin="0,14,0,0"
                                       IsChecked="{Binding BlurEnabled, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource CardStyle}" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Dock 交互" Style="{StaticResource SectionTextStyle}" />
+
                             <CheckBox Content="自动隐藏 Dock（鼠标移到屏幕边缘唤出）"
                                       Style="{StaticResource CheckStyle}"
-                                      Margin="0,10,0,0"
+                                      Margin="0,14,0,0"
                                       IsChecked="{Binding AutoHideDock, Mode=TwoWay}" />
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="中键点击图标" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <RadioButton Style="{StaticResource TabPillStyle}"
+                                                 Content="新建窗口"
+                                                 IsChecked="{Binding DockMiddleClickAction, Converter={StaticResource Equals}, ConverterParameter=new_instance, Mode=OneWay}"
+                                                 Command="{Binding SetDockMiddleClickActionCommand}"
+                                                 CommandParameter="new_instance" />
+                                    <RadioButton Style="{StaticResource TabPillStyle}"
+                                                 Content="关闭窗口"
+                                                 IsChecked="{Binding DockMiddleClickAction, Converter={StaticResource Equals}, ConverterParameter=close_windows, Mode=OneWay}"
+                                                 Command="{Binding SetDockMiddleClickActionCommand}"
+                                                 CommandParameter="close_windows" />
+                                </StackPanel>
+                            </Grid>
+
                             <CheckBox Content="贴桌面层模式（实验性：Dock 沉到图标层）"
                                       Style="{StaticResource CheckStyle}"
-                                      Margin="0,10,0,0"
+                                      Margin="0,12,0,0"
                                       IsChecked="{Binding DesktopLayerMode, Mode=TwoWay}" />
 
-                            <CheckBox Content="让 Dock 贴住屏幕边缘（底部停靠时压在任务栏那条空白上）"
+                            <CheckBox Content="让 Dock 贴住屏幕边缘（底部停靠时压在任务栏空白处）"
                                       Style="{StaticResource CheckStyle}"
                                       Margin="0,10,0,0"
+                                      IsEnabled="{Binding IsDockFlushInteractive}"
+                                      ToolTip="贴桌面层模式下此项自动禁用；不改动系统任务栏设置"
                                       IsChecked="{Binding DockFlushToEdge, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Border>
 
-                            <TextBlock Style="{StaticResource CaptionTextStyle}"
-                                       Margin="0,8,0,0"
-                                       Text="只是把 Dock 自己挪到贴边，不动系统任何设置，任务栏照常工作。底部停靠时 Dock 会盖在任务栏那一条上：任务栏图标默认靠左，Dock 居中正好落在中间空白处，不挡图标；要完全顶替任务栏，请自己在 Windows 设置 → 个性化 → 任务栏 里打开「自动隐藏任务栏」。" />
+                    <Border Style="{StaticResource CardStyle}" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="任务栏接管" Style="{StaticResource SectionTextStyle}" />
 
                             <CheckBox Content="遮住任务栏左边（开始按钮与应用图标）"
                                       Style="{StaticResource CheckStyle}"
-                                      Margin="0,16,0,0"
-                                      IsChecked="{Binding TaskbarCoverEnabled, Mode=TwoWay}" />                            <Grid Margin="0,10,0,0"
+                                      Margin="0,14,0,0"
+                                      IsEnabled="{Binding IsTaskbarCoverInteractive}"
+                                      ToolTip="与「用自建任务栏顶替系统任务栏」互斥；使用桌面壁纸延伸条覆盖左侧任务栏区域"
+                                      IsChecked="{Binding TaskbarCoverEnabled, Mode=TwoWay}" />
+                            <Grid Margin="0,10,0,0"
                                   Visibility="{Binding TaskbarCoverEnabled, Converter={StaticResource BoolToVis}}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130" />
@@ -334,34 +503,27 @@
                             </Grid>
 
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
-                                       Margin="0,8,0,0"
+                                       Margin="0,6,0,0"
                                        Visibility="{Binding TaskbarCoverEnabled, Converter={StaticResource BoolToVis}}"
-                                       Text="DeskMate 另外画一条栏压在任务栏左边那一坨上面。它的填充是桌面壁纸在那一条上的原图（直接从桌面窗口 Progman 渲染的内容里裁，不模糊、也不随应用窗口变化，换壁纸半分钟跟一次），所以看上去就是桌面自然延伸到了屏幕底边，任务栏左边那一坨图标被原样盖在下面。只是挡住，不关闭：任务栏进程照跑，右边托盘、时钟、输入法照常可用；开始按钮与应用图标点不到了，但按 Win 键照常能开开始菜单（它从任务栏上方弹出，不在这条带子里）。视频/游戏全屏时遮罩和 Dock 一起消失。宽度自己拖，永远不会越过 Dock 的左沿。" />
-
-                            <TextBlock Style="{StaticResource CaptionTextStyle}"
-                                       Margin="0,12,0,0"
-                                       Text="说明：Dock 使用 WPF 分层透明窗口，系统不允许这类窗口做真实背景采样，因此「毛玻璃」是圆角 + 柔光的近似效果。" />
+                                       Text="以桌面壁纸原图覆盖左侧任务栏图标（全屏时自动让位），右侧系统托盘不受影响。" />
 
                             <CheckBox Content="用自建任务栏顶替系统任务栏（时间 · 输入法 · 网络 · 音量）"
                                       Style="{StaticResource CheckStyle}"
-                                      Margin="0,16,0,0"
+                                      Margin="0,12,0,0"
+                                      ToolTip="开启后自动隐藏原生任务栏并在右下角显示轻量状态条（退出 DeskMate 时自动恢复）"
                                       IsChecked="{Binding TaskbarBarEnabled, Mode=TwoWay}" />
 
-                            <CheckBox Content="保留右侧系统托盘：只隐藏中间的应用图标（时钟 · 托盘图标 · 输入法指示照常可用）"
+                            <CheckBox Content="保留右侧系统托盘（只隐藏中间应用图标）"
                                       Style="{StaticResource CheckStyle}"
                                       Margin="0,10,0,0"
+                                      ToolTip="裁剪原生任务栏仅保留右侧时钟、托盘图标与输入法指示，中间区域透出桌面"
                                       IsEnabled="{Binding TaskbarBarEnabled}"
                                       IsChecked="{Binding TaskbarKeepTray, Mode=TwoWay}" />
 
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
-                                       Margin="0,8,0,0"
+                                       Margin="0,6,0,0"
                                        Visibility="{Binding TaskbarBarEnabled, Converter={StaticResource BoolToVis}}"
-                                       Text="开启后 DeskMate 会把系统任务栏切到自动隐藏（退出 DeskMate 时自动恢复原状），并在屏幕右下角（与 Dock 同一条底边线上）放一个小条：输入法状态（单击中英切换）、网络（单击打开系统网络设置）、音量（滚轮调节、单击静音）与时间日期。期间原生任务栏不会再因鼠标贴边而滑出；需要托盘图标时，关掉本开关即可。与上面的遮罩互斥。" />
-
-                            <TextBlock Style="{StaticResource CaptionTextStyle}"
-                                       Margin="0,8,0,0"
-                                       Visibility="{Binding TaskbarKeepTray, Converter={StaticResource BoolToVis}}"
-                                       Text="把原生任务栏窗口裁成只剩右侧托盘那一段（是裁掉不是盖住）：中间的应用图标物理消失，动态壁纸原样透出来，不会被任何色块挡住；时钟、托盘图标、输入法指示照常可用。此模式下右下角自建小条不显示，自动隐藏保持你自己的系统设置 —— 鼠标贴底边唤出的也只是托盘那一段。中间区域点击会落到桌面（和任务栏不存在一样）。" />
+                                       Text="退出 DeskMate 时自动恢复系统任务栏原状；勾选「保留右侧系统托盘」后仍可直接使用原生托盘图标。" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -413,12 +575,83 @@
 
                             <TextBlock Style="{StaticResource CaptionTextStyle}"
                                        Margin="0,16,0,0"
-                                       Text="DeskMate 只在数据目录内读写，不移动、改名或删除任何用户文件；卸载后删除该目录即可彻底清理（开机自启项需在设置里先关闭）。" />
+                                       Text="DeskMate 只在数据目录内读写，不移动、改名或删除任何用户文件；本地 AI API Key 已通过 Windows DPAPI 加密存储，导出配置时会自动剔除 Key。" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 关于 DeskMate -->
+                    <Border Style="{StaticResource CardStyle}" Margin="0,12,0,0">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="关于 DeskMate" Style="{StaticResource SectionTextStyle}" />
+                                    <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                               Margin="0,4,0,0"
+                                               Text="Windows 桌面整理工具 · Dock / 启动台 / 文件夹面板 / 便签 / 桌面小组件" />
+                                </StackPanel>
+                                <Border Grid.Column="1"
+                                        VerticalAlignment="Top"
+                                        Padding="10,4"
+                                        CornerRadius="12"
+                                        Background="{DynamicResource HoverBrush}"
+                                        BorderBrush="{DynamicResource StrokeBrush}"
+                                        BorderThickness="1">
+                                    <TextBlock Text="{Binding AppVersionDisplay}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AccentBrush}" />
+                                </Border>
+                            </Grid>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                <Button Content="项目主页 (GitHub)"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Command="{Binding OpenProjectPageCommand}" />
+                                <Button Content="反馈问题 / 建议"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Margin="10,0,0,0"
+                                        Command="{Binding OpenIssuesPageCommand}" />
+                            </StackPanel>
+
+                            <TextBlock Style="{StaticResource CaptionTextStyle}"
+                                       Margin="0,12,0,0"
+                                       Text="MIT License · 仅在你主动使用 AI 润色或开启音乐歌词/封面时访问对应接口，无任何遥测上报。" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
             </StackPanel>
         </ScrollViewer>
+
+        <!-- 自动保存轻提示 -->
+        <Border x:Name="SavedToast"
+                Grid.Column="1"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,14,8"
+                Padding="12,6"
+                CornerRadius="16"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource StrokeBrush}"
+                BorderThickness="1"
+                Opacity="0"
+                IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE73E;"
+                           FontFamily="Segoe MDL2 Assets"
+                           FontSize="12"
+                           Foreground="{DynamicResource SuccessBrush}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,6,0" />
+                <TextBlock Text="已自动保存"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

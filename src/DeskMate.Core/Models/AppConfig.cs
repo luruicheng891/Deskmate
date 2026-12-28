@@ -69,6 +69,9 @@ public class AppConfig
     /// <summary>呼出文件夹管理面板的快捷键，同样默认不绑定。</summary>
     public string FolderHotkey { get; set; } = "";
 
+    /// <summary>当前窗口一键置顶全局快捷键；默认 Alt+T。</summary>
+    public string PinWindowHotkey { get; set; } = "Alt+T";
+
     /// <summary>Light / Dark / System。</summary>
     public string Theme { get; set; } = "System";
 
@@ -86,6 +89,65 @@ public class AppConfig
 
     /// <summary>是否自动隐藏 Dock。</summary>
     public bool AutoHideDock { get; set; } = false;
+
+    /// <summary>鼠标中键点击 Dock 图标的动作：new_instance（新建窗口）或 close_windows（关闭窗口）。</summary>
+    public string DockMiddleClickAction { get; set; } = "new_instance";
+
+    /// <summary>
+    /// 桌面音乐小组件：在桌面层显示当前歌曲的封面、当前一句歌词与上一首/下一首。
+    /// 默认关闭 —— 它不是 Dock 的一部分，用户不打开就不该多一块常驻桌面窗口。
+    /// </summary>
+    public bool MediaWidgetEnabled { get; set; } = false;
+
+    /// <summary>桌面便签小卡片是否开启（存在可见便签）。</summary>
+    public bool StickyNoteEnabled { get; set; } = false;
+
+    /// <summary>旧版单便签置顶状态（首次升级自动迁移到 <see cref="StickyNotes"/>）。</summary>
+    public bool StickyNotePinned { get; set; } = false;
+
+    /// <summary>旧版单便签左上角位置（首次升级自动迁移）。</summary>
+    public double? StickyNoteLeft { get; set; }
+
+    public double? StickyNoteTop { get; set; }
+
+    /// <summary>旧版单便签保存的正文内容（首次升级自动迁移）。</summary>
+    public string StickyNoteText { get; set; } = string.Empty;
+
+    /// <summary>多便签列表（每张便签独立位置、尺寸、置顶与隐藏状态）。</summary>
+    public List<StickyNoteItem> StickyNotes { get; set; } = new();
+
+    /// <summary>AI 润色接口地址（OpenAI 兼容协议，如 DeepSeek / OpenAI / 硅基流动 / 本地 Ollama）。</summary>
+    public string AiApiBaseUrl { get; set; } = "https://api.deepseek.com/v1";
+
+    /// <summary>AI 润色 API Key（本地模型如 Ollama 可留空）。</summary>
+    public string AiApiKey { get; set; } = string.Empty;
+
+    /// <summary>AI 润色使用的模型名称。</summary>
+    public string AiModel { get; set; } = "deepseek-chat";
+
+    /// <summary>音乐小组件是否钉在最上层（盖住所有窗口）；关掉时回到桌面层。</summary>
+    public bool MediaWidgetPinned { get; set; } = false;
+
+    /// <summary>音乐小组件是否锁定位置（锁定后不可拖动，但图钉仍可单独使用）。</summary>
+    public bool MediaWidgetLocked { get; set; } = false;
+
+    /// <summary>音乐小组件上次拖动后的位置（DIP）；为空表示还没拖过，默认贴右下角。</summary>
+    public double? MediaWidgetLeft { get; set; }
+
+    /// <summary>音乐小组件上次拖动后的位置（DIP）。</summary>
+    public double? MediaWidgetTop { get; set; }
+
+    /// <summary>桌面系统监控小组件（CPU / 内存 / GPU + 内存优化）是否开启。</summary>
+    public bool SystemMonitorEnabled { get; set; } = false;
+
+    /// <summary>系统监控小组件是否钉在最上层（盖住所有窗口）。</summary>
+    public bool SystemMonitorPinned { get; set; } = false;
+
+    /// <summary>系统监控小组件上次拖动后的位置（DIP）。</summary>
+    public double? SystemMonitorLeft { get; set; }
+
+    /// <summary>系统监控小组件上次拖动后的位置（DIP）。</summary>
+    public double? SystemMonitorTop { get; set; }
 
     /// <summary>贴桌面层（实验性）。</summary>
     public bool DesktopLayerMode { get; set; } = false;
@@ -116,6 +178,12 @@ public class AppConfig
 
     /// <summary>受管文件夹（仅路径引用）。</summary>
     public List<FolderItem> Folders { get; set; } = new();
+
+    /// <summary>
+    /// 用户从面板里移除过、但还留在桌面上的文件夹：刷新时自动收桌面文件夹要跳过这些，
+    /// 否则「从 DeskMate 移除」下一次刷新就会被悄悄加回来。手动「添加文件夹」不受影响。
+    /// </summary>
+    public List<string> IgnoredDesktopFolders { get; set; } = new();
 
     /// <summary>文件夹分组。</summary>
     public List<FolderGroup> Groups { get; set; } = new();

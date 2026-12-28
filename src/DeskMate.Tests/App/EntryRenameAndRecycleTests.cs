@@ -127,6 +127,38 @@ public class EntryRenameAndRecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task PermanentlyDeletingARowRemovesItFromDiskAndDropsItsFavorite()
+    {
+        var row = await BrowseAFile("抹掉.txt");
+        var path = row.Path;
+        await _folders.AddFavoritesAsync([path]);
+
+        await _viewModel.DeleteEntryPermanentlyAsync(row);
+
+        // 与回收站不同：走的是 Delete，文件真的不在盘上了。
+        Assert.Equal(path, Assert.Single(_files.Deleted));
+        Assert.Empty(_files.Recycled);
+        Assert.False(File.Exists(path));
+        Assert.Empty(_folders.GetFavorites());
+        Assert.DoesNotContain(_viewModel.PreviewItems, entry => entry.Path == path);
+        Assert.Contains("永久删除", Assert.Single(_notices));
+    }
+
+    [Fact]
+    public async Task AFailedPermanentDeleteSaysWhyAndKeepsTheRow()
+    {
+        var row = await BrowseAFile("删不动.txt");
+        var path = row.Path;
+        _files.DeleteThrows = new IOException("文件可能正被别的程序占用。");
+
+        await _viewModel.DeleteEntryPermanentlyAsync(row);
+
+        Assert.True(File.Exists(path));
+        Assert.Contains(_viewModel.PreviewItems, entry => entry.Path == path);
+        Assert.Contains("没删成", Assert.Single(_notices));
+    }
+
+    [Fact]
     public async Task AFailedRecycleSaysWhyInsteadOfPretending()
     {
         var row = await BrowseAFile("占用中.txt");
@@ -153,9 +185,11 @@ public class EntryRenameAndRecycleTests : IDisposable
         var renamed = 0;
         _viewModel.EntryRenameRequested += (_, _) => renamed++;
         _viewModel.EntryDeleteConfirmRequested += (_, _) => renamed++;
+        _viewModel.EntryPermanentDeleteConfirmRequested += (_, _) => renamed++;
 
         placeholder.RenameCommand.Execute(null);
         placeholder.RecycleCommand.Execute(null);
+        placeholder.DeletePermanentlyCommand.Execute(null);
 
         Assert.Equal(0, renamed);
     }

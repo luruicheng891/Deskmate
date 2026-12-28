@@ -12,14 +12,15 @@ public static class MarkdownBlocks
     /// <summary>把整篇文本切成块；超过 <see cref="FilePreviewRules.MaxMarkdownBlocks"/> 块就停，并补一条说明块。</summary>
     public static IReadOnlyList<MarkdownBlock> Split(string text)
     {
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
         var blocks = new List<MarkdownBlock>();
         var inCode = false;
         var codeFence = string.Empty;
         var code = new List<string>();
 
-        foreach (var raw in text.AsSpan().EnumerateLines())
+        for (var i = 0; i < lines.Length; i++)
         {
-            var line = raw.TrimEnd('\r').ToString();
+            var line = lines[i];
             var trimmed = line.TrimStart();
 
             // 代码围栏内部原样收集：里面的 # 与 - 不是标记。
@@ -54,6 +55,21 @@ public static class MarkdownBlocks
 
             if (trimmed.Length == 0)
             {
+                continue;
+            }
+
+            if (IsTableRow(trimmed) && i + 1 < lines.Length && IsTableSeparator(lines[i + 1].TrimStart()))
+            {
+                var tableLines = new List<string> { trimmed };
+                i++;
+                tableLines.Add(lines[i].TrimStart());
+                while (i + 1 < lines.Length && IsTableRow(lines[i + 1].TrimStart()))
+                {
+                    i++;
+                    tableLines.Add(lines[i].TrimStart());
+                }
+
+                blocks.Add(new MarkdownBlock(MarkdownBlockKind.Table, 0, string.Join('\n', tableLines)));
                 continue;
             }
 
@@ -150,6 +166,27 @@ public static class MarkdownBlocks
         }
 
         return parts;
+    }
+
+    private static bool IsTableRow(string trimmed)
+        => trimmed.Contains('|') && (trimmed.StartsWith('|') || trimmed.Split('|').Length >= 2);
+
+    private static bool IsTableSeparator(string trimmed)
+    {
+        if (!trimmed.Contains('|') || !trimmed.Contains('-'))
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (ch is not ('|' or '-' or ':' or ' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsDivider(string trimmed)

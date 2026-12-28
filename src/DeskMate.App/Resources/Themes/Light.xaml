@@ -3,22 +3,23 @@
 
     <!-- 亮色主题色板。ThemeService 会在运行时把这套字典换成 Dark.xaml，键名必须两边一致。 -->
 
-    <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6" />
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="#2563EB" />
-    <SolidColorBrush x:Key="AccentSoftBrush" Color="#DBEAFE" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#2563EB" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#E0ECFF" />
 
-    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F7F8FA" />
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F3F5F9" />
     <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#F1F5F9" />
-    <SolidColorBrush x:Key="StrokeBrush" Color="#E2E5EA" />
-    <SolidColorBrush x:Key="DividerBrush" Color="#EDEFF3" />
-    <SolidColorBrush x:Key="SelectionBrush" Color="#DBEAFE" />
+    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#EEF2F7" />
+    <SolidColorBrush x:Key="StrokeBrush" Color="#DDE3EC" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#E8ECF2" />
+    <SolidColorBrush x:Key="SelectionBrush" Color="#DCEBFF" />
 
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#111827" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#6B7280" />
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#64748B" />
     <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
 
-    <SolidColorBrush x:Key="DockBackgroundBrush" Color="#E6FFFFFF" />
+    <SolidColorBrush x:Key="DockBackgroundBrush" Color="#E8FFFFFF" />
+    <SolidColorBrush x:Key="DockBorderBrush" Color="#55FFFFFF" />
     <SolidColorBrush x:Key="LauncherScrimBrush" Color="#CC000000" />
     <SolidColorBrush x:Key="InvalidBrush" Color="#DC2626" />
     <SolidColorBrush x:Key="WarningBrush" Color="#D97706" />

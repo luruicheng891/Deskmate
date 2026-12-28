@@ -30,6 +30,12 @@
     <PackageReference Include="Microsoft.International.Converters.PinYinConverter" Version="1.0.0" />
     <!-- 文本预览要按 GB18030 兜底解老工程的中文注释，.NET 自带的编码表里没有它 -->
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+    <!--
+      歌词取词与解析：与 AF-Media-Bar 使用同一套实现（Lyricify 负责 LRC 等格式解析，
+      F23 负责曲名/歌手相似度评分），移植的是 AF 的 LRCLIB 提供器与评分策略，不重写网络与解析。
+    -->
+    <PackageReference Include="Lyricify.Lyrics.Helper" Version="0.2.0" />
+    <PackageReference Include="F23.StringSimilarity" Version="7.0.1" />
   </ItemGroup>
 
   <ItemGroup>

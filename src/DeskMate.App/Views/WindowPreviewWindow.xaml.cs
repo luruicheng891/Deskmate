@@ -34,12 +34,29 @@ public sealed partial class WindowPreviewWindow : Window
     /// <summary>这一次是挂在哪个图标的哪个边上；DWM 报完真实尺寸后要拿它重新居中一次。</summary>
     private double _anchorCenterX;
     private double _anchorTopY;
+    private string _dockPosition = "Bottom";
 
     /// <summary>超出 6 张时的「+N」，跟着卡片一起重排。</summary>
     private TextBlock? _moreLabel;
 
+    private bool _pointerInsideEvent;
+    private Entry? _pressedEntry;
+    private bool _pressedIsClose;
+
     /// <summary>构造预览窗口。</summary>
     public WindowPreviewWindow() => InitializeComponent();
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            // 预览浮层不进任务栏/Alt+Tab，点击时不抢前台焦点，确保后续 WindowActivator.Activate 稳定生效。
+            WindowInterop.ApplyToolWindowStyle(hwnd);
+        }
+    }
 
     /// <summary>预览被收起（鼠标离开、或点完一下）。</summary>
     public event EventHandler? DismissRequested;
@@ -50,8 +67,32 @@ public sealed partial class WindowPreviewWindow : Window
     /// <summary>用户点了某一张卡片标题行右侧的 ×，要求关掉那一个窗口。</summary>
     public event EventHandler<AppWindowInfo>? CloseRequested;
 
-    /// <summary>鼠标是否停在预览上，Dock 用它决定要不要延后收起。</summary>
-    public bool IsPointerInside { get; private set; }
+    /// <summary>
+    /// 鼠标是否停在预览上，Dock 用它决定要不要延后收起。
+    /// 除了 WPF 进出事件外，兜底按真实物理光标与窗口矩形复核，防止在卡片间隙或缩略图边缘误收起。
+    /// </summary>
+    public bool IsPointerInside
+    {
+        get
+        {
+            if (!IsVisible)
+            {
+                return false;
+            }
+
+            if (_pointerInsideEvent || _pressedEntry is not null)
+            {
+                return true;
+            }
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            return hwnd != IntPtr.Zero
+                   && WindowInterop.TryGetCursorPhysicalPosition(out var cursor)
+                   && WindowInterop.TryGetWindowRect(hwnd, out var rect)
+                   && cursor.X >= rect.Left && cursor.X <= rect.Right
+                   && cursor.Y >= rect.Top && cursor.Y <= rect.Bottom;
+        }
+    }
 
     /// <summary>
     /// 自检用：交出每张卡片的两个热区（切窗口 / 关闭）。
@@ -71,7 +112,19 @@ public sealed partial class WindowPreviewWindow : Window
     /// <param name="anchorTopY">Dock 顶边 Y（DIP），预览浮在它上方。</param>
     /// <param name="dpiScale">Dock 所在屏幕的 DPI 缩放，DIP 与物理像素互算要用。</param>
     public void ShowFor(IReadOnlyList<AppWindowInfo> windows, double anchorCenterX, double anchorTopY, double dpiScale)
+        => ShowFor(windows, anchorCenterX, anchorTopY, dpiScale, "Bottom");
+
+    /// <summary>
+    /// 按 Dock 停靠方向展示一组窗口的缩略图（底部弹在图标上方，左/右竖排弹在内侧）。
+    /// </summary>
+    public void ShowFor(
+        IReadOnlyList<AppWindowInfo> windows,
+        double anchorX,
+        double anchorY,
+        double dpiScale,
+        string dockPosition)
     {
+        _dockPosition = dockPosition;
         var shown = windows.Take(MaxThumbnails).ToList();
         if (shown.Count == 0)
         {
@@ -87,16 +140,16 @@ public sealed partial class WindowPreviewWindow : Window
                 _entries[index].Label.Text = shown[index].Title;
             }
 
-            _anchorCenterX = anchorCenterX;
-            _anchorTopY = anchorTopY;
+            _anchorCenterX = anchorX;
+            _anchorTopY = anchorY;
             Position();
             return;
         }
 
         Clear();
         _dpiScale = dpiScale <= 0 ? 1 : dpiScale;
-        _anchorCenterX = anchorCenterX;
-        _anchorTopY = anchorTopY;
+        _anchorCenterX = anchorX;
+        _anchorTopY = anchorY;
 
         var x = ContentPadding;
         var tallest = 0d;
@@ -149,8 +202,9 @@ public sealed partial class WindowPreviewWindow : Window
             _entries.Add(new Entry(window, new Rect(x, ContentPadding, width, height), frame, label, caption, close)
             {
                 // AttachThumbnails 会按 DWM 报出的真实尺寸重算一遍；这里先给一份，
-                // 免得它因为拿不到句柄提前返回时，× 的热区是空的。
+                // 免得它因为拿不到句柄提前返回时，× 或标题行的热区是空的。
                 CloseBounds = new Rect(x + width - CloseWidth, ContentPadding + height + 3, CloseWidth, LabelHeight),
+                CaptionHitBounds = new Rect(x, ContentPadding + height, Math.Max(0, width - CloseWidth), LabelHeight + 3),
             });
 
             x += width + Gap;
@@ -186,6 +240,12 @@ public sealed partial class WindowPreviewWindow : Window
             Show();
         }
 
+        var previewHwnd = new WindowInteropHelper(this).Handle;
+        if (previewHwnd != IntPtr.Zero)
+        {
+            WindowInterop.SetTopmost(previewHwnd, true);
+        }
+
         AttachThumbnails();
         IsShowing = true;
     }
@@ -208,27 +268,92 @@ public sealed partial class WindowPreviewWindow : Window
         base.OnClosed(e);
     }
 
+    private void OnHostMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        var hit = HitTest(e.GetPosition(Host));
+        if (hit is not { } target)
+        {
+            return;
+        }
+
+        _pressedEntry = target.Entry;
+        _pressedIsClose = target.IsClose;
+        Host.CaptureMouse();
+        e.Handled = true;
+    }
+
     private void OnHostMouseUp(object sender, MouseButtonEventArgs e)
     {
-        var point = e.GetPosition(Host);
+        var pressedEntry = _pressedEntry;
+        var pressedIsClose = _pressedIsClose;
+        _pressedEntry = null;
+        _pressedIsClose = false;
 
-        foreach (var entry in _entries)
+        if (Host.IsMouseCaptured)
         {
-            // × 在标题行里，而标题行的矩形和卡片热区是分开算的：先判 ×，否则点 × 会先被当成「切到这个窗口」。
-            if (entry.CloseBounds.Contains(point))
-            {
-                CloseRequested?.Invoke(this, entry.Window);
-                DismissRequested?.Invoke(this, EventArgs.Empty);
-                return;
-            }
+            Host.ReleaseMouseCapture();
+        }
 
-            if (entry.Bounds.Contains(point))
+        var point = e.GetPosition(Host);
+        var hit = HitTest(point);
+
+        // 优先用松手点命中的目标；若按下后轻微抖动偏到卡片间隙内（但未离开窗口），仍按按下时的卡片响应。
+        Entry? chosen = null;
+        var isClose = false;
+        if (hit is { } released)
+        {
+            if (pressedEntry is null || ReferenceEquals(pressedEntry, released.Entry))
             {
-                WindowChosen?.Invoke(this, entry.Window);
-                DismissRequested?.Invoke(this, EventArgs.Empty);
-                return;
+                chosen = released.Entry;
+                isClose = pressedEntry is not null ? pressedIsClose && released.IsClose : released.IsClose;
             }
         }
+        else if (pressedEntry is not null && !pressedIsClose && point.X >= 0 && point.Y >= 0 && point.X <= ActualWidth && point.Y <= ActualHeight)
+        {
+            chosen = pressedEntry;
+        }
+
+        if (chosen is null)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        if (isClose)
+        {
+            CloseRequested?.Invoke(this, chosen.Window);
+        }
+        else
+        {
+            WindowChosen?.Invoke(this, chosen.Window);
+        }
+
+        DismissRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnHostLostMouseCapture(object sender, MouseEventArgs e)
+    {
+        _pressedEntry = null;
+        _pressedIsClose = false;
+    }
+
+    private (Entry Entry, bool IsClose)? HitTest(Point point)
+    {
+        foreach (var entry in _entries)
+        {
+            // × 在标题行里：先判 ×，否则点 × 会先被当成「切到这个窗口」。
+            if (entry.CloseBounds.Contains(point))
+            {
+                return (entry, true);
+            }
+
+            if (entry.Bounds.Contains(point) || entry.CaptionHitBounds.Contains(point))
+            {
+                return (entry, false);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>卡片标题行右侧的 ×：关掉那一个窗口（不是切过去，也不是整个应用）。</summary>
@@ -265,20 +390,35 @@ public sealed partial class WindowPreviewWindow : Window
         return button;
     }
 
-    private void OnHostMouseEnter(object sender, MouseEventArgs e) => IsPointerInside = true;
+    private void OnHostMouseEnter(object sender, MouseEventArgs e) => _pointerInsideEvent = true;
 
     /// <summary>
     /// 离开预览时只清标记，不直接把自己关掉。收不收由 Dock 那边的看门狗决定 ——
     /// 指针从预览滑回图标（一直没离开图标）时，这里一关就把「想再点一张」的路径掐断了。
     /// </summary>
-    private void OnHostMouseLeave(object sender, MouseEventArgs e) => IsPointerInside = false;
+    private void OnHostMouseLeave(object sender, MouseEventArgs e) => _pointerInsideEvent = false;
 
     private void Position()
     {
         var work = SystemParameters.WorkArea;
+        var maxLeft = Math.Max(work.Left + 6, work.Right - Width - 6);
+        var maxTop = Math.Max(work.Top + 6, work.Bottom - Height - 6);
 
-        Left = Math.Clamp(_anchorCenterX - Width / 2, work.Left + 6, Math.Max(work.Left + 6, work.Right - Width - 6));
-        Top = Math.Max(work.Top + 6, _anchorTopY - Height - 6);
+        switch (_dockPosition)
+        {
+            case "Left":
+                Left = Math.Clamp(_anchorCenterX + 6, work.Left + 6, maxLeft);
+                Top = Math.Clamp(_anchorTopY - Height / 2, work.Top + 6, maxTop);
+                break;
+            case "Right":
+                Left = Math.Clamp(_anchorCenterX - Width - 6, work.Left + 6, maxLeft);
+                Top = Math.Clamp(_anchorTopY - Height / 2, work.Top + 6, maxTop);
+                break;
+            default:
+                Left = Math.Clamp(_anchorCenterX - Width / 2, work.Left + 6, maxLeft);
+                Top = Math.Max(work.Top + 6, _anchorTopY - Height - 6);
+                break;
+        }
     }
 
     private void AttachThumbnails()
@@ -327,6 +467,7 @@ public sealed partial class WindowPreviewWindow : Window
 
             // × 贴在标题行最右边，热区按同一套坐标算出来（不靠元素实际位置，省一次布局往返）。
             entry.CloseBounds = new Rect(x + width - CloseWidth, ContentPadding + height + 3, CloseWidth, LabelHeight);
+            entry.CaptionHitBounds = new Rect(x, ContentPadding + height, Math.Max(0, width - CloseWidth), LabelHeight + 3);
 
             x += width + Gap;
             tallest = Math.Max(tallest, height);
@@ -396,6 +537,14 @@ public sealed partial class WindowPreviewWindow : Window
 
     private void Clear()
     {
+        _pressedEntry = null;
+        _pressedIsClose = false;
+        _pointerInsideEvent = false;
+        if (Host.IsMouseCaptured)
+        {
+            Host.ReleaseMouseCapture();
+        }
+
         foreach (var entry in _entries)
         {
             entry.Viewer?.Dispose();
@@ -424,6 +573,9 @@ public sealed partial class WindowPreviewWindow : Window
 
         /// <summary>× 的点击热区，和卡片热区分开判，先判它。</summary>
         public Rect CloseBounds { get; set; }
+
+        /// <summary>标题文字区域的点击热区（不含 ×），让点标题也能切窗口。</summary>
+        public Rect CaptionHitBounds { get; set; }
 
         public ThumbnailViewer? Viewer { get; set; }
     }

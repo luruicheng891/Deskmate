@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    任务栏看门狗：极小的独立进程，只做一件事 —— 主程序退出后还原系统任务栏。
+    必须与主程序不同名：任务管理器会把同名进程归到同一个应用里「结束任务」。
+    自包含 + 裁剪，产物约几 MB，跟着主程序一起分发。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>DeskMateGuard</AssemblyName>
+    <RootNamespace>DeskMate.Guard</RootNamespace>
+    <ApplicationIcon>..\DeskMate.App\Resources\Icons\DeskMate.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>DeskMate</Product>
+    <AssemblyTitle>DeskMate 任务栏看门狗</AssemblyTitle>
+    <Description>DeskMate 主程序退出或被强杀后还原系统任务栏</Description>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+</Project>

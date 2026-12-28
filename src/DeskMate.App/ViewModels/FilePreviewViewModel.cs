@@ -90,7 +90,13 @@ public sealed partial class FilePreviewViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsBusy))]
     [NotifyPropertyChangedFor(nameof(ShowText))]
     [NotifyPropertyChangedFor(nameof(ShowMarkdown))]
+    [NotifyPropertyChangedFor(nameof(CanToggleSource))]
+    [NotifyPropertyChangedFor(nameof(CanSearchText))]
+    [NotifyPropertyChangedFor(nameof(ShowTextStats))]
+    [NotifyPropertyChangedFor(nameof(TextStatsLine))]
     [NotifyPropertyChangedFor(nameof(ShowImage))]
+    [NotifyPropertyChangedFor(nameof(IsImageScaled))]
+    [NotifyPropertyChangedFor(nameof(HasImageControls))]
     [NotifyPropertyChangedFor(nameof(ShowPdf))]
     [NotifyPropertyChangedFor(nameof(ShowArchive))]
     [NotifyPropertyChangedFor(nameof(ShowUnsupported))]
@@ -101,15 +107,26 @@ public sealed partial class FilePreviewViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasError))]
     [NotifyPropertyChangedFor(nameof(ShowText))]
     [NotifyPropertyChangedFor(nameof(ShowMarkdown))]
+    [NotifyPropertyChangedFor(nameof(CanToggleSource))]
     [NotifyPropertyChangedFor(nameof(ShowImage))]
+    [NotifyPropertyChangedFor(nameof(IsImageScaled))]
+    [NotifyPropertyChangedFor(nameof(HasImageControls))]
     [NotifyPropertyChangedFor(nameof(ShowPdf))]
     [NotifyPropertyChangedFor(nameof(ShowArchive))]
     [NotifyPropertyChangedFor(nameof(ShowUnsupported))]
     [NotifyPropertyChangedFor(nameof(ShowError))]
     private string _error = string.Empty;
 
+    /// <summary>Markdown / Office 文档当前是否处于「源码」视图。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowText))]
+    [NotifyPropertyChangedFor(nameof(ShowMarkdown))]
+    [NotifyPropertyChangedFor(nameof(SourceToggleLabel))]
+    private bool _isSourceMode;
+
     /// <summary>文本 / Markdown / OOXML 的正文（Markdown 与 OOXML 也留一份原文，供「看源码」用）。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TextStatsLine))]
     private string _text = string.Empty;
 
     /// <summary>Markdown 分好块的段落。</summary>
@@ -119,7 +136,24 @@ public sealed partial class FilePreviewViewModel : ObservableObject
     /// <summary>图片。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowImage))]
+    [NotifyPropertyChangedFor(nameof(IsImageScaled))]
+    [NotifyPropertyChangedFor(nameof(HasImageControls))]
+    [NotifyPropertyChangedFor(nameof(ImageDisplayWidth))]
+    [NotifyPropertyChangedFor(nameof(ImageDisplayHeight))]
     private BitmapSource? _image;
+
+    /// <summary>图片是否处于「按窗口自适应（不放大原图）」模式。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsImageScaled))]
+    [NotifyPropertyChangedFor(nameof(ImageZoomLabel))]
+    private bool _isImageFit = true;
+
+    /// <summary>图片手动缩放倍率（1.0 = 100% 原始像素）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ImageDisplayWidth))]
+    [NotifyPropertyChangedFor(nameof(ImageDisplayHeight))]
+    [NotifyPropertyChangedFor(nameof(ImageZoomLabel))]
+    private double _imageZoom = 1d;
 
     /// <summary>压缩包条目。</summary>
     [ObservableProperty]
@@ -148,11 +182,13 @@ public sealed partial class FilePreviewViewModel : ObservableObject
 
     /// <summary>实际按哪种编码解的；截断时那句提示也要用它。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TextStatsLine))]
     private string _encodingName = string.Empty;
 
     /// <summary>正文只读了开头一段。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowsTruncationNote))]
+    [NotifyPropertyChangedFor(nameof(TextStatsLine))]
     private bool _isTruncated;
 
     /// <summary>正在读（界面显示占位话）。</summary>
@@ -167,14 +203,36 @@ public sealed partial class FilePreviewViewModel : ObservableObject
     // 界面只认这七块开关：每块什么时候露脸集中在这里判，XAML 里就不必再写一遍「Kind 等于什么、
     // 而且没在加载、而且没出错」—— 那种条件写在 XAML 里改一处漏三处。
 
-    /// <summary>画纯文本 / 代码。</summary>
-    public bool ShowText => Kind == FilePreviewKind.Text && !IsBusy && !HasError;
+    /// <summary>画纯文本 / 代码，或 Markdown / Office 切到源码视图时的原文。</summary>
+    public bool ShowText => (Kind == FilePreviewKind.Text || (Kind is FilePreviewKind.Markdown or FilePreviewKind.Office && IsSourceMode))
+        && !IsBusy && !HasError;
 
     /// <summary>画按块渲染过的文字：Markdown 与 OOXML 共用同一套块渲染（Word 的标题/加粗/表格都落成块）。</summary>
-    public bool ShowMarkdown => Kind is FilePreviewKind.Markdown or FilePreviewKind.Office && !IsBusy && !HasError;
+    public bool ShowMarkdown => Kind is FilePreviewKind.Markdown or FilePreviewKind.Office && !IsSourceMode && !IsBusy && !HasError;
+
+    /// <summary>当前文件是否支持「排版 / 源码」切换。</summary>
+    public bool CanToggleSource => Kind is FilePreviewKind.Markdown or FilePreviewKind.Office && !IsBusy && !HasError;
+
+    /// <summary>切换按钮文字：排版态下提示切去「源码」，源码态下提示切回「排版」。</summary>
+    public string SourceToggleLabel => IsSourceMode ? "排版" : "源码";
 
     /// <summary>画图片。</summary>
     public bool ShowImage => Kind == FilePreviewKind.Image && !IsBusy && !HasError && Image is not null;
+
+    /// <summary>图片处于手动缩放态（带滚动条的按像素缩放视图）。</summary>
+    public bool IsImageScaled => ShowImage && !IsImageFit;
+
+    /// <summary>底部是否显示图片缩放控制条。</summary>
+    public bool HasImageControls => ShowImage;
+
+    /// <summary>图片手动缩放时的显示宽度。</summary>
+    public double ImageDisplayWidth => Image is null ? 0 : Math.Round(Image.PixelWidth * ImageZoom, 1);
+
+    /// <summary>图片手动缩放时的显示高度。</summary>
+    public double ImageDisplayHeight => Image is null ? 0 : Math.Round(Image.PixelHeight * ImageZoom, 1);
+
+    /// <summary>图片缩放条上的当前状态文案。</summary>
+    public string ImageZoomLabel => IsImageFit ? "适配" : $"{(int)Math.Round(ImageZoom * 100)}%";
 
     /// <summary>画 PDF 当前页。</summary>
     public bool ShowPdf => Kind == FilePreviewKind.Pdf && !IsBusy && !HasError;
@@ -190,6 +248,42 @@ public sealed partial class FilePreviewViewModel : ObservableObject
 
     /// <summary>底部那句「只读了开头一段」：只有真的在显示文字、而且确实截断了才出现。</summary>
     public bool ShowsTruncationNote => IsTruncated && ShowText;
+
+    /// <summary>当前预览是否支持 Ctrl+F 页内查找。</summary>
+    public bool CanSearchText => ShowText || ShowMarkdown;
+
+    /// <summary>是否显示底部文本统计条（行数 / 字数 / 编码）。</summary>
+    public bool ShowTextStats => ShowText || ShowMarkdown;
+
+    /// <summary>底部文本统计文案。</summary>
+    public string TextStatsLine
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(Text))
+            {
+                return string.IsNullOrEmpty(EncodingName) ? "0 行 · 0 字" : $"0 行 · 0 字 · {EncodingName}";
+            }
+
+            var lines = 1;
+            var chars = 0;
+            foreach (var ch in Text)
+            {
+                if (ch == '\n')
+                {
+                    lines++;
+                }
+                else if (ch != '\r')
+                {
+                    chars++;
+                }
+            }
+
+            var enc = string.IsNullOrEmpty(EncodingName) ? string.Empty : $" · {EncodingName}";
+            var trunc = IsTruncated ? " · 仅预览开头一段，双击看全文" : string.Empty;
+            return $"{lines} 行 · {chars} 字{enc}{trunc}";
+        }
+    }
 
     /// <summary>PDF 需不需要给翻页条。</summary>
     public bool HasPageNav => Kind == FilePreviewKind.Pdf && PageCount > 1;
@@ -431,6 +525,45 @@ public sealed partial class FilePreviewViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void ToggleSourceMode() => IsSourceMode = !IsSourceMode;
+
+    [RelayCommand]
+    private void ImageZoomIn()
+    {
+        if (IsImageFit)
+        {
+            IsImageFit = false;
+            ImageZoom = 1.25d;
+            return;
+        }
+
+        ImageZoom = Math.Min(6d, Math.Round(ImageZoom * 1.25, 3));
+    }
+
+    [RelayCommand]
+    private void ImageZoomOut()
+    {
+        if (IsImageFit)
+        {
+            IsImageFit = false;
+            ImageZoom = 0.75d;
+            return;
+        }
+
+        ImageZoom = Math.Max(0.2d, Math.Round(ImageZoom / 1.25, 3));
+    }
+
+    [RelayCommand]
+    private void ImageZoomFit() => IsImageFit = true;
+
+    [RelayCommand]
+    private void ImageZoomActual()
+    {
+        IsImageFit = false;
+        ImageZoom = 1d;
+    }
+
+    [RelayCommand]
     private void ZoomIn() => PdfZoom = Math.Min(6d, Math.Round(PdfZoom * 1.25, 3));
 
     [RelayCommand]
@@ -523,6 +656,8 @@ public sealed partial class FilePreviewViewModel : ObservableObject
         }
 
         var bytes = await ReadAllBytesAsync(FullPath, token);
+        IsImageFit = true;
+        ImageZoom = 1d;
         Image = Decode(bytes);
     }
 

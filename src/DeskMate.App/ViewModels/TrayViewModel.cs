@@ -34,6 +34,15 @@ public sealed partial class TrayViewModel : ObservableObject
     [ObservableProperty]
     private string _dockMenuHeader = "隐藏 Dock";
 
+    [ObservableProperty]
+    private string _mediaWidgetMenuHeader = "打开音乐小组件";
+
+    [ObservableProperty]
+    private string _systemMonitorMenuHeader = "打开系统监控";
+
+    [ObservableProperty]
+    private string _stickyNoteMenuHeader = "打开桌面便签";
+
     /// <summary>需要让用户知道的结果，由协调器统一交给非模态浮层。</summary>
     public event EventHandler<NoticeEventArgs>? UserNotice;
 
@@ -47,6 +56,36 @@ public sealed partial class TrayViewModel : ObservableObject
     /// <summary>左键点托盘图标：切换 Dock。</summary>
     [RelayCommand]
     private void ToggleDock() => _shell.ToggleDock();
+
+    /// <summary>右键托盘直接开启/关闭桌面音乐小组件。</summary>
+    [RelayCommand]
+    private async Task ToggleMediaWidgetAsync()
+    {
+        var next = !_config.Current.MediaWidgetEnabled;
+        _config.Current.MediaWidgetEnabled = next;
+        await _config.SaveAsync();
+        RefreshState();
+    }
+
+    /// <summary>右键托盘直接开启/关闭桌面系统监控小组件。</summary>
+    [RelayCommand]
+    private async Task ToggleSystemMonitorAsync()
+    {
+        var next = !_config.Current.SystemMonitorEnabled;
+        _config.Current.SystemMonitorEnabled = next;
+        await _config.SaveAsync();
+        RefreshState();
+    }
+
+    /// <summary>右键托盘直接开启/关闭桌面便签。</summary>
+    [RelayCommand]
+    private async Task ToggleStickyNoteAsync()
+    {
+        var next = !_config.Current.StickyNoteEnabled;
+        _config.Current.StickyNoteEnabled = next;
+        await _config.SaveAsync();
+        RefreshState();
+    }
 
     /// <summary>
     /// 打开全局搜索。Alt+Space 有可能被中文输入法或别的程序占走，
@@ -122,6 +161,9 @@ public sealed partial class TrayViewModel : ObservableObject
     private void RefreshState()
     {
         DockMenuHeader = _shell.IsDockEnabledByUser ? "隐藏 Dock" : "显示 Dock";
+        MediaWidgetMenuHeader = _config.Current.MediaWidgetEnabled ? "关闭音乐小组件" : "打开音乐小组件";
+        SystemMonitorMenuHeader = _config.Current.SystemMonitorEnabled ? "关闭系统监控" : "打开系统监控";
+        StickyNoteMenuHeader = _config.Current.StickyNoteEnabled ? "隐藏全部便签" : "打开桌面便签";
         IsAutoStartEnabled = _autoStart.IsEnabled();
         SearchHotkeyText = string.IsNullOrWhiteSpace(_config.Current.Hotkey) ? "未绑定" : _config.Current.Hotkey;
     }

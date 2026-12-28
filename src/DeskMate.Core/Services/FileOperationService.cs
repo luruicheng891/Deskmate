@@ -81,6 +81,25 @@ public sealed class FileOperationService : IFileOperationService
     /// <inheritdoc />
     public bool Recycle(string path) => ShellFileOperations.Recycle(path);
 
+    /// <inheritdoc />
+    public void Delete(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        else if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+        else
+        {
+            throw new FileNotFoundException($"要删除的东西已经不在了：{path}", path);
+        }
+
+        _logger.LogInformation("已永久删除：{Path}", path);
+    }
+
     private static bool SamePath(string left, string right)
     {
         static string Clean(string value) => Path.GetFullPath(value).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

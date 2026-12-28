@@ -49,6 +49,24 @@
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    VerticalAlignment="Center"
                                    Margin="0,0,12,0" />
+                        <Button DockPanel.Dock="Right"
+                                Content="&#xE711;"
+                                Width="26"
+                                Height="26"
+                                FontSize="11"
+                                ToolTip="清空搜索"
+                                Click="OnClearSearchClick">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Keyword}" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
                         <TextBox x:Name="InputBox"
                                  Style="{StaticResource SearchBoxStyle}"
                                  FontSize="19"
@@ -56,60 +74,108 @@
                     </DockPanel>
                 </Border>
 
-                <!-- 底部提示 -->
+                <!-- 轻量分类过滤胶囊：去双硬线，更贴近 Spotlight / Raycast 观感 -->
+                <Border DockPanel.Dock="Top"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource DividerBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="14,2,14,10">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Style="{StaticResource TabPillStyle}"
+                                     FontSize="11.5"
+                                     Padding="10,3"
+                                     Content="全部"
+                                     IsChecked="{Binding ActiveCategory, Converter={StaticResource Equals}, ConverterParameter=all, Mode=OneWay}"
+                                     Command="{Binding SetCategoryCommand}"
+                                     CommandParameter="all" />
+                        <RadioButton Style="{StaticResource TabPillStyle}"
+                                     FontSize="11.5"
+                                     Padding="10,3"
+                                     Content="应用"
+                                     IsChecked="{Binding ActiveCategory, Converter={StaticResource Equals}, ConverterParameter=app, Mode=OneWay}"
+                                     Command="{Binding SetCategoryCommand}"
+                                     CommandParameter="app" />
+                        <RadioButton Style="{StaticResource TabPillStyle}"
+                                     FontSize="11.5"
+                                     Padding="10,3"
+                                     Content="文件夹"
+                                     IsChecked="{Binding ActiveCategory, Converter={StaticResource Equals}, ConverterParameter=folder, Mode=OneWay}"
+                                     Command="{Binding SetCategoryCommand}"
+                                     CommandParameter="folder" />
+                        <RadioButton Style="{StaticResource TabPillStyle}"
+                                     FontSize="11.5"
+                                     Padding="10,3"
+                                     Content="文件"
+                                     IsChecked="{Binding ActiveCategory, Converter={StaticResource Equals}, ConverterParameter=file, Mode=OneWay}"
+                                     Command="{Binding SetCategoryCommand}"
+                                     CommandParameter="file" />
+                        <RadioButton Style="{StaticResource TabPillStyle}"
+                                     FontSize="11.5"
+                                     Padding="10,3"
+                                     Content="指令"
+                                     IsChecked="{Binding ActiveCategory, Converter={StaticResource Equals}, ConverterParameter=command, Mode=OneWay}"
+                                     Command="{Binding SetCategoryCommand}"
+                                     CommandParameter="command" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 底部精简快捷键徽章栏 -->
                 <Border DockPanel.Dock="Bottom"
                         Background="{DynamicResource SurfaceBrush}"
-                        Padding="16,8">
+                        BorderBrush="{DynamicResource DividerBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="14,7">
                     <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <!-- 零结果时必须给出路：只写一句「没有匹配」，用户既不知道能不能搜文件，也不知道下一步做什么 -->
-                            <Button Content="重新扫描应用"
-                                    Style="{StaticResource GhostButtonStyle}"
-                                    FontSize="12"
-                                    Padding="10,4"
-                                    Margin="0,0,8,0"
-                                    ToolTip="刚装的软件没出现在这里时，扫一次就好，不用重启 DeskMate"
-                                    Command="{Binding RequestRescanCommand}"
-                                    Visibility="{Binding HasNoResults, Converter={StaticResource BoolToVis}}" />
-                            <Button Content="在资源管理器中搜索"
-                                    Style="{StaticResource GhostButtonStyle}"
-                                    FontSize="12"
-                                    Padding="10,4"
-                                    ToolTip="全盘内容检索交给 Windows 索引，DeskMate 不自己再造一套"
-                                    Command="{Binding SearchWithSystemCommand}"
-                                    Visibility="{Binding HasNoResults, Converter={StaticResource BoolToVis}}" />
-                            <TextBlock Text="{Binding Hint}"
-                                       Style="{StaticResource CaptionTextStyle}"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                        <TextBlock Text="↑↓ 选择　·　Enter 打开　·　Ctrl+Enter 打开位置　·　右键更多　·　Esc 关闭"
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="{Binding Hint}"
                                    Style="{StaticResource CaptionTextStyle}"
-                                   VerticalAlignment="Center" />
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Padding="5,1" CornerRadius="4" Background="{DynamicResource SurfaceHoverBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0.8">
+                                <TextBlock Text="↑↓" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock Text="选择" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0,10,0" />
+                            <Border Padding="5,1" CornerRadius="4" Background="{DynamicResource SurfaceHoverBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0.8">
+                                <TextBlock Text="Enter" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock Text="打开" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0,10,0" />
+                            <Border Padding="5,1" CornerRadius="4" Background="{DynamicResource SurfaceHoverBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0.8">
+                                <TextBlock Text="Tab" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock Text="分类" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0,10,0" />
+                            <Border Padding="5,1" CornerRadius="4" Background="{DynamicResource SurfaceHoverBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0.8">
+                                <TextBlock Text="Esc" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock Text="关闭" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                        </StackPanel>
                     </DockPanel>
                 </Border>
 
-                <ScrollViewer VerticalScrollBarVisibility="Auto"
-                              Style="{StaticResource ThinScrollViewerStyle}">
-                    <ItemsControl x:Name="ResultsHost"
-                                  ItemsSource="{Binding Results}"
-                                  Background="Transparent">
+                <Grid>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  Style="{StaticResource ThinScrollViewerStyle}">
+                        <ItemsControl x:Name="ResultsHost"
+                                      ItemsSource="{Binding Results}"
+                                      Background="Transparent">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border Margin="8,2"
                                         Padding="10,8"
                                         CornerRadius="9"
-                                        Background="Transparent"
                                         Cursor="Hand"
                                         MouseLeftButtonUp="OnResultClick">
                                     <Border.Style>
                                         <Style TargetType="Border">
+                                            <Setter Property="Background" Value="Transparent" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
-                                                </DataTrigger>
                                                 <Trigger Property="IsMouseOver" Value="True">
                                                     <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
                                                 </Trigger>
+                                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                                </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Border.Style>
@@ -119,8 +185,12 @@
                                                      Opened="OnResultMenuOpened"
                                                      Closed="OnResultMenuClosed">
                                             <MenuItem Header="打开" Command="{Binding OpenCommand}" />
-                                            <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-                                            <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+                                            <MenuItem Header="在资源管理器中显示"
+                                                      Visibility="{Binding IsFileLike, Converter={StaticResource BoolToVis}}"
+                                                      Command="{Binding RevealCommand}" />
+                                            <MenuItem Header="复制路径"
+                                                      Visibility="{Binding IsFileLike, Converter={StaticResource BoolToVis}}"
+                                                      Command="{Binding CopyPathCommand}" />
                                         </ContextMenu>
                                     </Border.ContextMenu>
 
@@ -167,6 +237,34 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
+
+                    <!-- 无匹配结果的空态引导卡片：避免挤在底部快捷键提示行里 -->
+                    <StackPanel HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="24,28"
+                                Visibility="{Binding HasNoResults, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="没有找到匹配的应用或文件夹"
+                                   Style="{StaticResource SectionTextStyle}"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Text="可以重新扫描已安装应用，或交给系统资源管理器做全盘检索"
+                                   Style="{StaticResource CaptionTextStyle}"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,6,0,14" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Content="重新扫描应用"
+                                    Style="{StaticResource GhostButtonStyle}"
+                                    FontSize="12"
+                                    Padding="12,5"
+                                    Margin="0,0,10,0"
+                                    Command="{Binding RequestRescanCommand}" />
+                            <Button Content="在资源管理器中搜索"
+                                    Style="{StaticResource GhostButtonStyle}"
+                                    FontSize="12"
+                                    Padding="12,5"
+                                    Command="{Binding SearchWithSystemCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
             </DockPanel>
         </Border>
     </Grid>

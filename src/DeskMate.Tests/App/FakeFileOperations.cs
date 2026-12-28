@@ -16,6 +16,10 @@ public sealed class FakeFileOperations : IFileOperationService
 
     public List<string> Recycled { get; } = new();
 
+    public List<string> Deleted { get; } = new();
+
+    public Exception? DeleteThrows { get; set; }
+
     /// <summary>改名要返回的新路径怎么算。测试可以换成抛异常来验「改坏了要说明原因」。</summary>
     public Func<string, string, string> RenameTo { get; set; } =
         (path, name) => Path.Combine(Path.GetDirectoryName(path) ?? ".", name);
@@ -87,5 +91,24 @@ public sealed class FakeFileOperations : IFileOperationService
         }
 
         return RecycleResult;
+    }
+
+    public void Delete(string path)
+    {
+        if (DeleteThrows is not null)
+        {
+            throw DeleteThrows;
+        }
+
+        Deleted.Add(path);
+
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        else if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
     }
 }

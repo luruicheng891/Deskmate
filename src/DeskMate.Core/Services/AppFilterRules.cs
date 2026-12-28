@@ -20,6 +20,18 @@ public static class AppFilterRules
     ];
 
     /// <summary>
+    /// 开始菜单里夹着的文档、网页、文件夹和壳快捷方式。它们的快捷方式很常见
+    /// （「7-Zip Help」「Inno Setup Documentation」「Sample UWP Apps」「XAMPP htdocs folder」），
+    /// 但点开不是启动一个应用，放在启动台里只会占位置、还没有图标。
+    /// </summary>
+    private static readonly string[] NonLaunchableExtensions =
+    [
+        ".chm", ".htm", ".html", ".pdf", ".txt", ".rtf",
+        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".url", ".website", ".lnk",
+    ];
+
+    /// <summary>
     /// 名称或目标文件名包含其中任一片段即视为噪声。中英文都列出来，
     /// 因为开始菜单条目名跟随系统语言，而注册表 App Paths 的条目名永远是英文 exe 名。
     /// </summary>
@@ -42,6 +54,14 @@ public static class AppFilterRules
         "verifier", "helper", "wizard", "snap-in", "mmc", "unins", "uninstall", "proxy",
         "updater", "sched", "appverif", "comres", "mycomput", "skypesrv", "msoasb", "msoadfsb",
         "officebackground",
+
+        // 注册表 App Paths 里的后台壳扩展/诊断工具：没有可打开的窗口，也不是给用户点的。
+        "wab", "msoxmled", "licensemanagershellext", "packagemanager", "tabtip", "iediag",
+        "recoverydrive", "native tools command prompt", "debuggable package manager",
+
+        // 文档、示例、开发工具包：开始菜单把它们和应用混在一起放。
+        "documentation", "manual", "release notes", "sample", "example scripts",
+        "software development kit", "开发工具包", "用户手册", "发行说明", "示例",
     ];
 
     /// <summary>是否为不该出现在启动台/搜索结果里的噪声条目。</summary>
@@ -52,9 +72,22 @@ public static class AppFilterRules
             return true;
         }
 
+        // 用户自己放进启动台快捷方式文件夹的条目代表明确意图：哪怕它指向网页或文档也照显示。
+        if (string.Equals(app.Source, "Launchpad", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         // AppInfo.Id 存的是展开后的真实目标路径，扩展名与文件名都以它为准
         // （app.Path 对开始菜单条目而言是 .lnk 本身，判断不了类型）。
         var target = app.Id;
+
+        // 开始菜单会把帮助文档、网址、文件夹、壳快捷方式和应用摆在一起：
+        // 目标不是可执行文件的条目一律不进启动台。
+        if (IsNonLaunchableTarget(target))
+        {
+            return true;
+        }
 
         foreach (var part in BlockedNameParts)
         {
@@ -73,5 +106,41 @@ public static class AppFilterRules
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 目标不是可执行文件：帮助文档（.chm/.pdf/.htm）、网页（.url）、文件夹链接、
+    /// 没有目标的壳快捷方式（「运行」「控制面板」这类 .lnk 解析不出 Target）。
+    /// </summary>
+    private static bool IsNonLaunchableTarget(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return true;
+        }
+
+        try
+        {
+            // 文件夹链接会指向一个目录，扩展名是空的，只能按目录存在性判断。
+            if (Directory.Exists(target))
+            {
+                return true;
+            }
+
+            var extension = Path.GetExtension(target);
+
+            // 没有扩展名的东西（路径被截断、特殊外壳项）启动不了。
+            if (extension.Length == 0)
+            {
+                return true;
+            }
+
+            return NonLaunchableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            // 路径里带非法字符时也别让它冒到扫描流程里，直接当噪声跳过。
+            return true;
+        }
     }
 }

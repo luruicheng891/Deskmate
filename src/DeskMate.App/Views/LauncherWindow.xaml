@@ -27,6 +27,8 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Cell"
                                 Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1.5"
                                 CornerRadius="12"
                                 Padding="6">
                             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -60,6 +62,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Cell" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
                             </Trigger>
+                            <DataTrigger Binding="{Binding IsFocused}" Value="True">
+                                <Setter TargetName="Cell" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                <Setter TargetName="Cell" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            </DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Button.Template>
@@ -132,16 +138,52 @@
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                VerticalAlignment="Center"
                                Margin="0,0,12,0" />
+                    <Button DockPanel.Dock="Right"
+                            Content="&#xE711;"
+                            Width="24"
+                            Height="24"
+                            FontSize="10"
+                            ToolTip="清空搜索"
+                            Click="OnClearSearchClick">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Keyword}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <TextBox x:Name="SearchBox"
-                             DockPanel.Dock="Right"
                              Style="{StaticResource SearchBoxStyle}"
                              Text="{Binding Keyword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                 </DockPanel>
             </Border>
 
-            <!-- 分组 Tab + 状态 -->
-            <Grid Grid.Row="1" Margin="0,18,0,10">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+            <!-- 分组 Tab + 状态（三列对称网格，避免窄屏时与左右按钮重叠） -->
+            <Grid Grid.Row="1" Margin="0,18,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Orientation="Horizontal">
+                    <Button Content="＋ 添加应用"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Padding="12,6"
+                            Command="{Binding RequestAddAppCommand}" />
+                    <Button Content="刷新应用"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Padding="12,6"
+                            Margin="8,0,0,0"
+                            ToolTip="重新扫描开始菜单与注册表：刚装的软件不用重启 DeskMate（F5）"
+                            Command="{Binding RefreshAppsCommand}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <RadioButton Style="{StaticResource TabPillStyle}"
                                  Content="全部"
                                  IsChecked="{Binding IsAllTab, Mode=OneWay}"
@@ -156,22 +198,18 @@
                                  Command="{Binding ShowHiddenTabCommand}"
                                  Visibility="{Binding HasHidden, Converter={StaticResource BoolToVis}}" />
                 </StackPanel>
-                <StackPanel HorizontalAlignment="Left" VerticalAlignment="Center" Orientation="Horizontal">
-                    <Button Content="＋ 添加应用"
-                            Style="{StaticResource GhostButtonStyle}"
-                            Command="{Binding RequestAddAppCommand}" />
-                    <Button Content="刷新应用"
-                            Style="{StaticResource GhostButtonStyle}"
-                            Margin="10,0,0,0"
-                            ToolTip="重新扫描开始菜单与注册表：刚装的软件不用重启 DeskMate（F5）"
-                            Command="{Binding RefreshAppsCommand}" />
-                </StackPanel>
-                <TextBlock Text="{Binding StatusText}"
-                           HorizontalAlignment="Right"
-                           VerticalAlignment="Center"
-                           Style="{StaticResource CaptionTextStyle}"
-                           Foreground="{DynamicResource TextPrimaryBrush}"
-                           Opacity="0.75" />
+
+                <Border Grid.Column="2"
+                        Padding="10,4"
+                        CornerRadius="10"
+                        VerticalAlignment="Center"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource StrokeBrush}"
+                        BorderThickness="0.8">
+                    <TextBlock Text="{Binding StatusText}"
+                               Style="{StaticResource CaptionTextStyle}"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                </Border>
             </Grid>
 
             <!-- 应用网格：外层按行切分，配合 VirtualizingStackPanel 才能真正做 UI 虚拟化 -->
@@ -207,13 +245,19 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <TextBlock Grid.Row="3"
-                       HorizontalAlignment="Center"
-                       Margin="0,14,0,0"
-                       Style="{StaticResource CaptionTextStyle}"
-                       Foreground="{DynamicResource TextPrimaryBrush}"
-                       Opacity="0.7"
-                       Text="Enter 打开第一项　·　F5 刷新应用　·　拖到 Dock 可固定　·　Esc 关闭" />
+            <Border Grid.Row="3"
+                    HorizontalAlignment="Center"
+                    Margin="0,12,0,0"
+                    Padding="14,5"
+                    CornerRadius="12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource StrokeBrush}"
+                    BorderThickness="0.8"
+                    Opacity="0.9">
+                <TextBlock Style="{StaticResource CaptionTextStyle}"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           Text="↑↓←→ 选择　·　Enter 启动　·　F5 刷新应用　·　拖到 Dock 可固定　·　Esc 关闭" />
+            </Border>
             </Grid>
         </Border>
     </Grid>

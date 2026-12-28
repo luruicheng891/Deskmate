@@ -420,13 +420,15 @@ public sealed class AppScannerService : IAppScannerService
                 return false;
             }
 
-            _apps = cache.Apps;
-            foreach (var app in cache.Apps)
+            // 旧缓存是过滤规则升级前写下的，读进来时按当前规则再筛一遍：
+            // 否则启动台会先把文档、网页、系统组件铺出来，等后台重扫完才消失。
+            _apps = cache.Apps.Where(app => !AppFilterRules.IsNoise(app)).ToList();
+            foreach (var app in _apps)
             {
                 _seenTargets.TryAdd(app.Id, 0);
             }
 
-            _logger.LogInformation("应用缓存命中 {Count} 条（扫描于 {Time}）", cache.Apps.Count, cache.ScannedAt);
+            _logger.LogInformation("应用缓存命中 {Count} 条（扫描于 {Time}）", _apps.Count, cache.ScannedAt);
             return true;
         }
         catch (Exception ex)

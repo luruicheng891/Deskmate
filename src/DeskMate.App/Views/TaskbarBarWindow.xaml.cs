@@ -83,6 +83,14 @@ public sealed partial class TaskbarBarWindow : Window
     private int _lastVolumePercent = -1;
     private bool _lastMuted;
 
+    /// <summary>
+    /// 任务栏看门狗（同一个 exe 的 <c>--watchdog</c> 模式）：它只等本进程结束，然后还原
+    /// 裁剪 / 隐身 / 自动隐藏。任务管理器「结束任务」会按进程树整棵杀掉，所以它必须经 cmd 的
+    /// <c>start</c> 起成孤儿进程，不能是 DeskMate 的直接子进程（实测直接子进程会被一起杀掉）。
+    /// </summary>
+    private bool? _watchdogAutoHide;
+    private bool _watchdogStarted;
+
     /// <summary>网络轮询缓存，同上。</summary>
     private bool _networkKnown;
     private string _lastNetworkTip = string.Empty;
@@ -172,9 +180,12 @@ public sealed partial class TaskbarBarWindow : Window
                 }
             }
 
-            _autoHideActive = false;
+            // 从「整条隐藏」模式切过来时，先把自己改过的自动隐藏恢复成用户原值，
+            // 否则切到保留托盘后会一直沿用 DeskMate 开的自动隐藏。
+            RestoreSavedAutoHide();
             _clipTimer.Start();
             ClipTaskbarToTray();
+            EnsureWatchdog((ShellAppBar.GetTaskbarState() & ShellAppBar.AbsAutoHide) != 0);
             return;
         }
 
@@ -219,15 +230,9 @@ public sealed partial class TaskbarBarWindow : Window
             // 「保留托盘」模式的裁剪要先还原 —— 任务栏必须以完整形状回来。
             RestoreTaskbarRegion();
 
-            // 退出/关开关一律把原生任务栏彻底请回来：显示 + 取消自动隐藏。
-            // 「恢复接管前的状态」在这里是个坑 —— 很多用户本来就开着自动隐藏，
-            // 那样退出后任务栏还是藏着的，看起来就像 DeskMate 没恢复。
-            if (_hwnd != IntPtr.Zero && ShellAppBar.SetTaskbarAutoHide(_hwnd, false))
-            {
-                _logger.LogInformation("自建任务栏：已取消系统任务栏的自动隐藏");
-            }
-
-            _autoHideActive = false;
+            // 退出时把自动隐藏恢复成接管前的值，而不是一律关掉：
+            // 用户本来开着自动隐藏的，退出后应该还是开着（这是他自己的系统设置）。
+            RestoreSavedAutoHide();
 
             // 揭开要放在恢复显示之后：先揭开、后恢复的话，任务栏会以「正常显示」的姿态闪一下。
             var currentTaskbar = TaskbarHwnd;
@@ -252,10 +257,86 @@ public sealed partial class TaskbarBarWindow : Window
         }
         finally
         {
+            StopWatchdog();
             _taskbarCloaked = false;
             _taskbarHidden = false;
             _taskbarHwnd = IntPtr.Zero;
         }
+    }
+
+    /// <summary>
+    /// 把系统任务栏的自动隐藏恢复成接管前的值。只有 DeskMate 真的改过（<see cref="_autoHideActive"/>）
+    /// 才写；用户本来就开着的那种情况根本没动过设置，也就不需要恢复。
+    /// </summary>
+    private void RestoreSavedAutoHide()
+    {
+        var wasActive = _autoHideActive;
+        _autoHideActive = false;
+        if (!wasActive || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var original = (_savedTaskbarState & ShellAppBar.AbsAutoHide) != 0;
+        if (ShellAppBar.SetTaskbarAutoHide(_hwnd, original))
+        {
+            _logger.LogInformation("自建任务栏：自动隐藏已恢复为接管前的值（{AutoHide}）", original);
+        }
+    }
+
+    /// <summary>
+    /// 确保有一个看门狗在盯着本进程。<paramref name="originalAutoHide"/> 是接管前用户自己的
+    /// 自动隐藏设置，看门狗在进程被杀后按它写回。参数变了就重启看门狗，避免它拿旧值还原。
+    /// </summary>
+    private void EnsureWatchdog(bool originalAutoHide)
+    {
+        if (_watchdogStarted && _watchdogAutoHide == originalAutoHide)
+        {
+            return;
+        }
+
+        _watchdogAutoHide = originalAutoHide;
+        _watchdogStarted = false;
+
+        // 优先用独立的 DeskMateGuard.exe：不同进程名才不会被任务管理器归到 DeskMate 名下一起结束。
+        // 再经 cmd 的 start 起、让 cmd 立刻退出 —— 看门狗成了孤儿进程，不在这棵进程树里。
+        // 开发目录里没有 guard 时退回主程序自己的 --watchdog 模式（功能一样，只是怕任务管理器）。
+        var guard = Path.Combine(AppContext.BaseDirectory, "DeskMateGuard.exe");
+        var target = File.Exists(guard) ? guard : Environment.ProcessPath;
+        if (string.IsNullOrEmpty(target))
+        {
+            return;
+        }
+
+        var arguments = $"--watchdog {Environment.ProcessId} {(originalAutoHide ? 1 : 0)}";
+        try
+        {
+            // 不等 cmd 退出：start 之后它自己就结束了，而这一等实测要 100~150ms，
+            // 全压在 Dock 首帧之前没有任何意义 —— 看门狗晚几十毫秒起来不影响还原。
+            using var starter = Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{target}\" {arguments}")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            _watchdogStarted = true;
+            _logger.LogInformation(
+                "任务栏看门狗已启动（{Exe}，接管前自动隐藏={AutoHide}）", Path.GetFileName(target), originalAutoHide);
+        }
+        catch (Exception ex)
+        {
+            // 起不来也不致命：下次启动时的兜底还原仍然有效，只是强杀后要多等一次启动。
+            _logger.LogWarning(ex, "启动任务栏看门狗失败");
+        }
+    }
+
+    /// <summary>
+    /// 正常退出时标记看门狗不再需要。孤儿看门狗会在本进程退出后自行还原并退出，
+    /// 既不需要也无法由这里强杀。
+    /// </summary>
+    private void StopWatchdog()
+    {
+        _watchdogStarted = false;
+        _watchdogAutoHide = null;
     }
 
     /// <summary>源窗口句柄就绪：套工具窗样式并注册 TaskbarCreated 消息。</summary>
@@ -290,6 +371,7 @@ public sealed partial class TaskbarBarWindow : Window
             _autoHideActive = true;
             CloakTaskbar();
             _logger.LogInformation("自建任务栏：系统任务栏本来就是自动隐藏，不重复设置");
+            EnsureWatchdog(true);
             return;
         }
 
@@ -298,6 +380,7 @@ public sealed partial class TaskbarBarWindow : Window
             _autoHideActive = true;
             CloakTaskbar();
             _logger.LogInformation("自建任务栏：系统任务栏已切到自动隐藏（原始状态 {State:X}）", _savedTaskbarState);
+            EnsureWatchdog(false);
         }
         else
         {

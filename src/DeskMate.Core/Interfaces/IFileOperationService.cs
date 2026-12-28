@@ -18,4 +18,10 @@ public interface IFileOperationService
 
     /// <summary>移到回收站（用户可以从回收站恢复）。返回 false 表示被取消；真失败抛异常。</summary>
     bool Recycle(string path);
+
+    /// <summary>
+    /// 永久删除：文件直接 File.Delete，目录连同里面的东西一起删，不进回收站、不可恢复。
+    /// 调用方必须已经让用户二次确认过。
+    /// </summary>
+    void Delete(string path);
 }

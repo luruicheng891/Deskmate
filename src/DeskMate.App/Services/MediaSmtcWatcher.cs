@@ -7,7 +7,14 @@ using static WindowsMediaController.MediaManager;
 namespace DeskMate.App.Services;
 
 /// <summary>当前「正在播放」摘要：封面字节、标题、歌手、是否在放。</summary>
-public sealed record MusicNowPlaying(byte[]? Cover, string Title, string Artist, bool IsPlaying);
+public sealed record MusicNowPlaying(byte[]? Cover, string Title, string Artist, bool IsPlaying)
+{
+    /// <summary>创建会话的应用（AUMID 或进程名），用于判断是哪一种播放器。</summary>
+    public string SourceAppId { get; init; } = string.Empty;
+}
+
+/// <summary>当前播放进度：位置与总时长（秒）。SMTC 只给时间轴，不主动推送进度，由消费方按需拉取。</summary>
+public sealed record MusicPlaybackPosition(double Position, double Duration);
 /// <summary>
 /// 系统媒体会话（SMTC）监听的最小包装：读封面/标题/播放状态，发播放暂停与切歌命令。
 /// 核心思路取自 AF-Media-Bar（MIT）：任何接入了 Windows 系统媒体控制的应用
@@ -24,6 +31,9 @@ public sealed class MediaSmtcWatcher : IDisposable
     private MusicNowPlaying? _current;
     private int _started;
     private bool _disposed;
+
+    /// <summary>刷新轮次：切歌时旧一轮的结果晚到也不能覆盖新一轮。</summary>
+    private int _refreshVersion;
 
     /// <summary>构造 SMTC 监听器。</summary>
     public MediaSmtcWatcher(ILogger<MediaSmtcWatcher> logger) => _logger = logger;
@@ -85,6 +95,59 @@ public sealed class MediaSmtcWatcher : IDisposable
     /// <summary>滚轮向下：下一首。</summary>
     public async Task NextAsync() => await SkipAsync(forward: true);
 
+    /// <summary>跳转到指定播放时间（秒）；返回播放器是否接受了跳转请求。</summary>
+    public async Task<bool> SeekAsync(double positionSeconds)
+    {
+        var session = await PickSessionAsync();
+        try
+        {
+            if (session?.ControlSession is null)
+            {
+                return false;
+            }
+
+            var timeline = session.ControlSession.GetTimelineProperties();
+            var target = timeline.StartTime + TimeSpan.FromSeconds(Math.Max(0, positionSeconds));
+            return await session.ControlSession.TryChangePlaybackPositionAsync(target.Ticks);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "拖动进度跳转失败");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 读取当前会话的播放进度与时长。
+    /// <para>
+    /// SMTC 只在切歌/播放状态变化时发事件，播放位置要主动问 —— 歌词滚动靠它按行推进。
+    /// 组合成歌曲只给时间轴不给逐字进度，够小组件用了。
+    /// </para>
+    /// </summary>
+    public async Task<MusicPlaybackPosition?> TryGetPositionAsync()
+    {
+        var session = await PickSessionAsync();
+        if (session?.ControlSession is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var timeline = session.ControlSession.GetTimelineProperties();
+            var duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
+            return new MusicPlaybackPosition(
+                Math.Max(0, timeline.Position.TotalSeconds),
+                double.IsFinite(duration) && duration > 0 ? duration : 0);
+        }
+        catch (Exception ex)
+        {
+            // 某些播放器会在切歌瞬间让时间轴短暂不可读，下一跳再问即可。
+            _logger.LogDebug(ex, "读取播放进度失败");
+            return null;
+        }
+    }
+
     private async Task SkipAsync(bool forward)
     {
         var session = await PickSessionAsync();
@@ -116,7 +179,7 @@ public sealed class MediaSmtcWatcher : IDisposable
         var manager = _manager;
         if (manager is null)
         {
-            return null;
+            return Task.FromResult<MediaSession?>(null);
         }
 
         MediaSession? fallback = null;
@@ -132,7 +195,7 @@ public sealed class MediaSmtcWatcher : IDisposable
                 var playback = session.ControlSession.GetPlaybackInfo();
                 if (playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                 {
-                    return Task.FromResult(session);
+                    return Task.FromResult<MediaSession?>(session);
                 }
 
                 fallback ??= session;
@@ -147,11 +210,11 @@ public sealed class MediaSmtcWatcher : IDisposable
         return Task.FromResult(fallback);
     }
 
-    private void OnSessionListChanged(MediaSession session) => RefreshWithDelay(150);
+    private void OnSessionListChanged(MediaSession session) => _ = RefreshWithDelay(150);
 
-    private void OnAnythingChanged(MediaSession session, GlobalSystemMediaTransportControlsSessionPlaybackInfo info) => RefreshWithDelay(150);
+    private void OnAnythingChanged(MediaSession session, GlobalSystemMediaTransportControlsSessionPlaybackInfo info) => _ = RefreshWithDelay(150);
 
-    private void OnAnythingChanged(MediaSession session, GlobalSystemMediaTransportControlsSessionMediaProperties properties) => RefreshWithDelay(150);
+    private void OnAnythingChanged(MediaSession session, GlobalSystemMediaTransportControlsSessionMediaProperties properties) => _ = RefreshWithDelay(150);
 
     /// <summary>启动后的主动拉取：SMTC 会话注册是异步的，轮询几次直到看到会话或超时。</summary>
     private async Task RefreshAfterStartAsync()
@@ -188,9 +251,17 @@ public sealed class MediaSmtcWatcher : IDisposable
         }
     }
 
-    /// <summary>刷新当前摘要：重选会话、读媒体属性与封面。</summary>
+    /// <summary>
+    /// 刷新当前摘要：重选会话、读媒体属性与封面。
+    /// <para>
+    /// 事件会连发好几次，每一轮都异步读会话；同一首歌的上一轮如果比新一轮晚完成，
+    /// 会把「切歌后的封面/标题」覆盖回旧值，而且不会再有事件把它纠正回来（用户看到的就是歌词/信息不更新）。
+    /// 所以每轮进来先领一个版本号，发布前确认自己仍是最新的一轮，否则丢弃。
+    /// </para>
+    /// </summary>
     private async Task RefreshCoreAsync()
     {
+        var version = Interlocked.Increment(ref _refreshVersion);
         var manager = _manager;
         if (manager is null || _disposed)
         {
@@ -202,7 +273,7 @@ public sealed class MediaSmtcWatcher : IDisposable
             .ToList();
         if (sessions.Count == 0)
         {
-            Publish(null);
+            PublishIfCurrent(version, null);
             return;
         }
 
@@ -226,7 +297,31 @@ public sealed class MediaSmtcWatcher : IDisposable
         var title = string.IsNullOrWhiteSpace(media.Title) ? "未知曲目" : media.Title;
         var artist = media.Artist ?? string.Empty;
 
-        Publish(new MusicNowPlaying(await ReadThumbnailAsync(media), title, artist, playing));
+        string sourceAppId;
+        try
+        {
+            sourceAppId = target.SourceAppUserModelId ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            sourceAppId = string.Empty;
+        }
+
+        PublishIfCurrent(version, new MusicNowPlaying(await ReadThumbnailAsync(media), title, artist, playing)
+        {
+            SourceAppId = sourceAppId,
+        });
+    }
+
+    private void PublishIfCurrent(int version, MusicNowPlaying? value)
+    {
+        if (version != Volatile.Read(ref _refreshVersion) || _disposed)
+        {
+            // 已经有更新的一轮在跑：这次读到的多半是切歌瞬间的旧值。
+            return;
+        }
+
+        Publish(value);
     }
 
     /// <summary>读专辑封面字节；读不到就空，由上层退化为音符图标。</summary>

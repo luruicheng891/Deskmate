@@ -45,7 +45,7 @@ public sealed class AppLauncherService : IAppLauncherService
 
         // 快捷方式与可执行文件本身就能被 shell 执行，拿 .lnk 去问关联表得到的是 null，
         // 于是「打开一个快捷方式」会被判成「这台机器上没有程序能打开它」。
-        return IsShellExecutable(target) || ShellAssociation.ExecutableFor(Path.GetExtension(target)) is not null;
+        return IsShellExecutable(target) || ShellAssociation.HasAssociatedHandler(Path.GetExtension(target));
     }
 
     /// <inheritdoc />
@@ -138,13 +138,18 @@ public sealed class AppLauncherService : IAppLauncherService
                         return;
                     }
 
-                    foreach (var window in windows)
+                    // 不能按 Z 序第一个就抬：微信 4 这类起动初期先冒出的是空白辅助窗（KxExplorerMessageWindow），
+                    // 抬它用户看到的就是一块白板。标题优选由 PickRaiseTarget 负责，跳过内部宿主窗。
+                    var target = _windows.PickRaiseTarget(windows, titleHint: null);
+                    if (target is not null)
                     {
-                        if (WindowActivator.Activate(window.Handle))
+                        if (WindowActivator.Activate(target.Value.Handle))
                         {
-                            _logger.LogDebug("已把新起的 {Name} 抬到前台", processName);
-                            return;
+                            _logger.LogDebug("已把新起的 {Name} 抬到前台：{Title}", processName, target.Value.Title);
                         }
+
+                        // 顺手把同进程泄漏在桌面上的空白辅助窗收掉（微信 4 登录过渡期的白框残留）。
+                        await _windows.HideBlankHelperWindowsAsync(processName, target.Value.Handle);
                     }
 
                     return;

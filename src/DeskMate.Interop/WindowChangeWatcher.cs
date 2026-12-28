@@ -12,6 +12,9 @@ namespace DeskMate.Interop;
 /// </summary>
 public sealed class WindowChangeWatcher
 {
+    // 监听前台切换，让 Dock 的「当前活动应用」胶囊指示能立刻跟随 Alt+Tab / 点窗变化。
+    private const uint EventSystemForeground = 0x0003;
+
     // EVENT_OBJECT_DESTROY .. EVENT_OBJECT_HIDE（中间夹着 SHOW，一并收；新开窗口也要让运行区补上图标）。
     private const uint EventObjectDestroy = 0x8001;
     private const uint EventObjectHide = 0x8003;
@@ -31,7 +34,9 @@ public sealed class WindowChangeWatcher
     private readonly WinEventDelegate _callback;
     private IntPtr _lifecycleHook;
     private IntPtr _cloakHook;
+    private IntPtr _foregroundHook;
     private Action? _onChanged;
+    private Action? _onForegroundChanged;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
@@ -52,9 +57,10 @@ public sealed class WindowChangeWatcher
     /// 开始监听。回调在<b>调用本方法的线程</b>上执行（WINEVENT_OUTOFCONTEXT），
     /// 所以必须在有消息泵的 UI 线程上调用。已经在听就只换回调。
     /// </summary>
-    public void Start(Action onChanged)
+    public void Start(Action onChanged, Action? onForegroundChanged = null)
     {
         _onChanged = onChanged ?? throw new ArgumentNullException(nameof(onChanged));
+        _onForegroundChanged = onForegroundChanged ?? onChanged;
 
         if (IsRunning)
         {
@@ -67,6 +73,10 @@ public sealed class WindowChangeWatcher
 
         _cloakHook = SetWinEventHook(
             EventObjectCloaked, EventObjectUncloaked, IntPtr.Zero, _callback, 0, 0,
+            WinEventOutOfContext | WinEventSkipOwnProcess);
+
+        _foregroundHook = SetWinEventHook(
+            EventSystemForeground, EventSystemForeground, IntPtr.Zero, _callback, 0, 0,
             WinEventOutOfContext | WinEventSkipOwnProcess);
     }
 
@@ -85,11 +95,24 @@ public sealed class WindowChangeWatcher
             _cloakHook = IntPtr.Zero;
         }
 
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_foregroundHook);
+            _foregroundHook = IntPtr.Zero;
+        }
+
         _onChanged = null;
+        _onForegroundChanged = null;
     }
 
     private void OnEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint threadId, uint eventTime)
     {
+        if (eventType == EventSystemForeground)
+        {
+            _onForegroundChanged?.Invoke();
+            return;
+        }
+
         // 只要「窗口本身」的事件：控件内部的对象（菜单项、滚动条……）也会发这几个事件，量大得多。
         if (idObject != ObjidWindow || idChild != ChildIdSelf || hwnd == IntPtr.Zero)
         {

@@ -56,14 +56,20 @@
                     Padding="14,12,10,4"
                     CornerRadius="12"
                     Cursor="Hand"
-                    Background="{DynamicResource SurfaceBrush}"
                     BorderThickness="1"
                     ToolTip="{Binding Location}">
                 <Border.Style>
                     <Style TargetType="Border">
-                        <!-- 描边颜色写在 Style 里而不是局部属性：局部值会压住 DataTrigger，焦点画不出来 -->
+                        <!-- 描边与底色写在 Style 里而不是局部属性：局部值会压住 DataTrigger，选中/焦点画不出来 -->
+                        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
                         <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
                         <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsFocused}" Value="True">
                                 <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </DataTrigger>
@@ -75,12 +81,15 @@
                         <MenuItem Header="用关联程序打开" Command="{Binding OpenCommand}" />
                         <MenuItem Header="打开方式…" Command="{Binding OpenWithCommand}" ToolTip="系统那套「打开方式」面板，不改默认关联" />
                         <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
+                        <MenuItem Header="加入暂存区" Click="OnAddToShelfMenuClick" />
                         <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
                         <Separator />
                         <MenuItem Header="重命名…" Command="{Binding RenameCommand}"
                                   ToolTip="只改名字，不挪位置。同名或非法字符会被挡下来，什么都不改。" />
                         <MenuItem Header="移到回收站…" Command="{Binding RecycleCommand}"
                                   ToolTip="进回收站，之后还能还原。" />
+                        <MenuItem Header="永久删除…" Command="{Binding DeletePermanentlyCommand}"
+                                  ToolTip="不进回收站，直接从磁盘上删掉，不可恢复。会先让你确认。" />
                         <MenuItem Header="加入收藏"
                                   Visibility="{Binding IsFavorite, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"
                                   Command="{Binding ToggleFavoriteCommand}" />
@@ -209,16 +218,18 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- 第二列留给预览栏：它展开时只有卡片区（第一列）变窄，工具栏和标签行横跨两列不受影响 -->
+        <!-- 第二列留给分隔条，第三列留给预览栏：它展开时只有卡片区（第一列）变窄，工具栏和标签行横跨三列不受影响 -->
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
 
         <!-- 工具栏 -->
-        <Grid Grid.Row="0" Grid.ColumnSpan="2">
+        <Grid Grid.Row="0" Grid.ColumnSpan="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -232,7 +243,8 @@
                 <Button Content="刷新"
                         Style="{StaticResource GhostButtonStyle}"
                         Margin="10,0,0,0"
-                        Click="OnRefreshClick" />
+                        ToolTip="重数当前这一页（F5）：卡片、Tab 计数、桌面分类、正在浏览的那一层、此电脑的磁盘都会更新"
+                        Command="{Binding RefreshAllCommand}" />
                 <Button Content="＋ 新建"
                         Style="{StaticResource GhostButtonStyle}"
                         Margin="10,0,0,0"
@@ -294,6 +306,25 @@
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                VerticalAlignment="Center"
                                Margin="0,0,10,0" />
+                    <Button x:Name="ClearSearchButton"
+                            DockPanel.Dock="Right"
+                            Content="&#xE711;"
+                            Width="22"
+                            Height="22"
+                            FontSize="10"
+                            ToolTip="清空搜索"
+                            Click="OnClearSearchClick">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Keyword}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <TextBox x:Name="SearchBox"
                              MinHeight="22"
                              Style="{StaticResource SearchBoxStyle}"
@@ -309,47 +340,59 @@
                     Command="{Binding BeginCreateGroupCommand}" />
         </Grid>
 
-        <!-- 分组 Tab -->
-        <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,14,0,4">
-            <ItemsControl ItemsSource="{Binding Tabs}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <StackPanel Orientation="Horizontal" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <RadioButton Style="{StaticResource TabPillStyle}"
-                                     Content="{Binding Name}"
-                                     IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                     AllowDrop="True"
-                                     Tag="{Binding Id}"
-                                     DragOver="OnTabDragOver"
-                                     DragLeave="OnTabDragLeave"
-                                     Drop="OnTabDrop"
-                                     Command="{Binding DataContext.SelectTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                     CommandParameter="{Binding}">
-                            <!-- 分组的名字打错了只能删了重建、再把每个文件夹逐个换回去，所以 Tab 上直接给改名与删除。
-                                 命令挂在 Tab 自己身上：右键菜单的 DataContext 就是这张 Tab，绑祖先取不到命令。 -->
-                            <RadioButton.ContextMenu>
-                                <ContextMenu MinWidth="170">
-                                    <MenuItem Header="重命名这个分组" Command="{Binding RenameCommand}" />
-                                    <MenuItem Header="删除这个分组" Command="{Binding RequestDeleteCommand}" />
-                                </ContextMenu>
-                            </RadioButton.ContextMenu>
-                        </RadioButton>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Text="{Binding StatusText}"
+        <!-- 分组 Tab：横向可滚，右侧状态与提示固定不被挤出窗口 -->
+        <Grid Grid.Row="1" Grid.ColumnSpan="3" Margin="0,14,0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <ScrollViewer x:Name="TabScroller"
+                          Grid.Column="0"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollBarVisibility="Disabled"
+                          PreviewMouseWheel="OnTabScrollerMouseWheel">
+                <ItemsControl ItemsSource="{Binding Tabs}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <RadioButton Style="{StaticResource TabPillStyle}"
+                                         Content="{Binding Name}"
+                                         IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                         AllowDrop="True"
+                                         Tag="{Binding Id}"
+                                         DragOver="OnTabDragOver"
+                                         DragLeave="OnTabDragLeave"
+                                         Drop="OnTabDrop"
+                                         Command="{Binding DataContext.SelectTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                         CommandParameter="{Binding}">
+                                <!-- 分组的名字打错了只能删了重建、再把每个文件夹逐个换回去，所以 Tab 上直接给改名与删除。
+                                     命令挂在 Tab 自己身上：右键菜单的 DataContext 就是这张 Tab，绑祖先取不到命令。 -->
+                                <RadioButton.ContextMenu>
+                                    <ContextMenu MinWidth="170">
+                                        <MenuItem Header="重命名这个分组" Command="{Binding RenameCommand}" />
+                                        <MenuItem Header="删除这个分组" Command="{Binding RequestDeleteCommand}" />
+                                    </ContextMenu>
+                                </RadioButton.ContextMenu>
+                            </RadioButton>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <TextBlock Grid.Column="1"
+                       Text="{Binding StatusText}"
                        VerticalAlignment="Center"
-                       Margin="14,0,0,0"
+                       Margin="12,0,0,0"
+                       MaxWidth="260"
+                       TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding StatusText}"
                        Style="{StaticResource CaptionTextStyle}" />
-            <TextBlock Text="{Binding ViewHint}"
-                       VerticalAlignment="Center"
-                       Margin="14,0,0,0"
-                       Style="{StaticResource CaptionTextStyle}" />
-        </StackPanel>
+        </Grid>
 
         <!--
           地址栏那一行：贴着内容区顶部，浏览与不浏览都在同一格。
@@ -364,13 +407,27 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <Button Grid.Column="0"
-                    Content="&#xE76B;"
-                    Style="{StaticResource IconButtonStyle}"
-                    VerticalAlignment="Center"
-                    ToolTip="返回上一层（没有上一层就回到文件夹列表）"
-                    Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}"
-                    Command="{Binding GoBackPreviewCommand}" />
+            <StackPanel Grid.Column="0"
+                        Orientation="Horizontal"
+                        VerticalAlignment="Center"
+                        Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}">
+                <Button Content="&#xE72B;"
+                        Style="{StaticResource IconButtonStyle}"
+                        ToolTip="后退 / 返回上一页（回到上一步目录或搜索/卡片视图）"
+                        Command="{Binding GoBackPreviewCommand}" />
+                <Button Content="&#xE72A;"
+                        Style="{StaticResource IconButtonStyle}"
+                        Margin="2,0,0,0"
+                        ToolTip="前进（鼠标侧键2）"
+                        IsEnabled="{Binding CanGoForwardPreview}"
+                        Command="{Binding GoForwardPreviewCommand}" />
+                <Button Content="&#xE74A;"
+                        Style="{StaticResource IconButtonStyle}"
+                        Margin="2,0,0,0"
+                        ToolTip="转到磁盘上级文件夹"
+                        IsEnabled="{Binding CanGoUpPreview}"
+                        Command="{Binding GoUpPreviewCommand}" />
+            </StackPanel>
 
             <Border x:Name="AddressBar"
                     Grid.Column="1"
@@ -491,10 +548,13 @@
             </StackPanel>
         </Grid>
 
-        <!-- 卡片网格那一层（全部 / 分组 / 桌面分类 / 收藏 / 搜索）。进入某个文件夹时整块收起，
+        <!-- 卡片网格那一层（全部 / 分组 / 桌面分类 / 收藏 / 搜索）。双击某个文件夹时整块缩入收起，
              由下面的浏览列表接管主区 —— 两边不同时出现，省得看混。 -->
         <Grid x:Name="GridHost" Grid.Row="2" Grid.Column="0" Margin="0,40,0,0"
               Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="GridHostSlide" X="0" Y="0" />
+            </Grid.RenderTransform>
 
         <!-- 文件夹引用视图：卡片列表，可直接把文件夹拖进来 -->
         <ScrollViewer Grid.Row="2"
@@ -504,6 +564,7 @@
                       x:Name="CardsScroll"
                       Visibility="{Binding IsFolderView, Converter={StaticResource BoolToVis}}">
             <ItemsControl x:Name="CardsHost"
+                          Background="Transparent"
                           SizeChanged="OnCardAreaSizeChanged"
                           ItemsSource="{Binding Cards}"
                           AllowDrop="True"
@@ -526,12 +587,13 @@
                       Style="{StaticResource ThinScrollViewerStyle}"
                       Visibility="{Binding IsDesktopView, Converter={StaticResource BoolToVis}}">
             <ItemsControl x:Name="DesktopHost"
+                          Background="Transparent"
                           ItemsSource="{Binding DesktopFiles}"
                           SizeChanged="OnCardAreaSizeChanged"
                           PreviewMouseLeftButtonDown="OnDesktopFilePreviewMouseDown"
                           MouseMove="OnDesktopFileMouseMove"
                           MouseLeftButtonUp="OnDesktopFileClick"
-                          MouseDoubleClick="OnDesktopFileDoubleClick">
+                          MouseLeftButtonDown="OnDesktopFileDoubleClick">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <WrapPanel Orientation="Horizontal" />
@@ -547,10 +609,11 @@
                       Style="{StaticResource ThinScrollViewerStyle}"
                       Visibility="{Binding IsSearchView, Converter={StaticResource BoolToVis}}">
             <ItemsControl x:Name="SearchHost"
+                          Background="Transparent"
                           ItemsSource="{Binding SearchHits}"
                           SizeChanged="OnCardAreaSizeChanged"
                           PreviewMouseLeftButtonUp="OnCardClick"
-                          MouseDoubleClick="OnSearchHostDoubleClick">
+                          MouseLeftButtonDown="OnSearchHostDoubleClick">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <WrapPanel Orientation="Horizontal" />
@@ -566,10 +629,11 @@
                       Style="{StaticResource ThinScrollViewerStyle}"
                       Visibility="{Binding IsFavoritesView, Converter={StaticResource BoolToVis}}">
             <ItemsControl x:Name="FavoritesHost"
+                          Background="Transparent"
                           ItemsSource="{Binding FavoriteCards}"
                           SizeChanged="OnCardAreaSizeChanged"
                           MouseLeftButtonUp="OnFavoriteCardClick"
-                          MouseDoubleClick="OnFavoriteCardDoubleClick">
+                          MouseLeftButtonDown="OnFavoriteCardDoubleClick">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <WrapPanel Orientation="Horizontal" />
@@ -583,14 +647,22 @@
                                 Padding="14,12,14,8"
                                 CornerRadius="12"
                                 Cursor="Hand"
-                                Background="{DynamicResource SurfaceBrush}"
                                 BorderThickness="1"
-                                ToolTip="{Binding FullPath}">
+                                ToolTip="{Binding FullPath}"
+                                PreviewMouseLeftButtonDown="OnFavoriteDragDown"
+                                PreviewMouseMove="OnFavoriteDragMove">
                             <Border.Style>
                                 <Style TargetType="Border">
-                                    <!-- 描边颜色必须写在 Style 里：写成局部属性会压住下面的 DataTrigger，焦点就画不出来 -->
+                                    <!-- 描边与底色必须写在 Style 里：写成局部属性会压住下面的 DataTrigger -->
+                                    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
                                     <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
                                     <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                        </Trigger>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding IsFocused}" Value="True">
                                             <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                         </DataTrigger>
@@ -605,6 +677,7 @@
                                     <MenuItem Header="打开" Command="{Binding OpenCommand}" />
                                     <MenuItem Header="打开方式…" Command="{Binding OpenWithCommand}" ToolTip="系统那套「打开方式」面板，不改默认关联" />
                                     <MenuItem Header="打开文件位置" Command="{Binding RevealCommand}" />
+                                    <MenuItem Header="加入暂存区" Click="OnAddToShelfMenuClick" />
                                     <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
                                     <MenuItem Header="计算总大小" Command="{Binding MeasureSizeCommand}"
                                               ToolTip="目录要整棵树称重，所以不默认算；算完写进左下角那一行" />
@@ -613,6 +686,8 @@
                                               ToolTip="只改名字，不挪位置。同名或非法字符会被挡下来，什么都不改。" />
                                     <MenuItem Header="移到回收站…" Command="{Binding RecycleCommand}"
                                               ToolTip="进回收站，之后还能还原。" />
+                                    <MenuItem Header="永久删除…" Command="{Binding DeletePermanentlyCommand}"
+                                              ToolTip="不进回收站，直接从磁盘上删掉，不可恢复。会先让你确认。" />
                                     <Separator />
                                     <MenuItem Header="从收藏移出" Command="{Binding UnfavoriteCommand}" />
                                 </ContextMenu>
@@ -708,6 +783,100 @@
             </ItemsControl>
         </ScrollViewer>
 
+        <!-- 此电脑：本机磁盘 + 桌面/下载/文档这些系统文件夹。点一个就进入浏览态，
+             进去之后与资源管理器一样（单击看、双击开、右键能复制/改名/删除）。 -->
+        <ScrollViewer Grid.Row="2"
+                      Margin="0,10,0,0"
+                      VerticalScrollBarVisibility="Auto"
+                      Style="{StaticResource ThinScrollViewerStyle}"
+                      Visibility="{Binding IsThisPcView, Converter={StaticResource BoolToVis}}">
+            <ItemsControl x:Name="ThisPcHost"
+                          Background="Transparent"
+                          ItemsSource="{Binding Places}"
+                          SizeChanged="OnCardAreaSizeChanged"
+                          MouseLeftButtonUp="OnThisPcClick"
+                          MouseLeftButtonDown="OnThisPcDoubleClick">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Width="{Binding DataContext.CardItemWidth, RelativeSource={RelativeSource AncestorType=Window}}"
+                                MinHeight="98"
+                                Margin="0,0,12,12"
+                                Padding="14,12,14,8"
+                                CornerRadius="12"
+                                Cursor="Hand"
+                                BorderThickness="1"
+                                ToolTip="{Binding Tip}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                        </Trigger>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsFocused}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border Grid.Column="0"
+                                            Width="38"
+                                            Height="38"
+                                            Margin="0,0,12,0"
+                                            CornerRadius="9"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource SurfaceHoverBrush}">
+                                        <TextBlock Text="{Binding Glyph}"
+                                                   FontFamily="Segoe MDL2 Assets"
+                                                   FontSize="20"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
+
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding Name}"
+                                               VerticalAlignment="Center"
+                                               FontSize="13"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Grid>
+
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding Detail}"
+                                           Margin="0,8,0,0"
+                                           FontSize="12"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
         <!-- 空分类也要说句话，否则整块空白看着像面板坏了。放在滚动区外面，不吃鼠标。 -->
         <TextBlock Grid.Row="2"
                    Text="这一类暂时没有文件。桌面分类只收文件，文件夹与隐藏项不参与归类。"
@@ -744,10 +913,14 @@
         </Grid>
 
         <!-- 浏览某个文件夹的内部：主区直接列这一层的东西（像资源管理器那样走进去），
-             右边那一栏同时是内容窗格。单击目录 = 走进它，单击文件 = 右边看内容，双击 = 交给系统打开。
+             右边那一栏同时是内容窗格。单击选中（文件同时看内容），双击目录=在面板内进入，双击文件=用默认程序打开。
              退层、新建、在资源管理器打开、地址栏都在上面那一行命令栏里，这里只管表头与列表。 -->
         <Grid x:Name="BrowseHost" Grid.Row="2" Grid.Column="0" Margin="0,44,0,0"
+              ClipToBounds="True"
               Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="BrowseHostSlide" X="0" Y="0" />
+            </Grid.RenderTransform>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -799,18 +972,32 @@
                         ToolTip="重新数这一层（F5）。磁盘被别的程序改动时这里会自动跟上，这一下是手动兜底。" />
             </Grid>
 
-            <ListBox Grid.Row="1"
-                     x:Name="BrowseList"
-                     ItemsSource="{Binding PreviewItems}"
-                     Background="Transparent"
-                     BorderThickness="0"
-                     HorizontalContentAlignment="Stretch"
-                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                     ScrollViewer.ScrollChanged="OnBrowseListScrolled"
-                     PreviewMouseLeftButtonDown="OnPreviewEntryPreviewMouseDown"
-                     MouseMove="OnPreviewEntryMouseMove"
-                     MouseLeftButtonUp="OnPreviewEntryClick"
-                     MouseDoubleClick="OnPreviewEntryDoubleClick">
+            <Grid x:Name="BrowseListLayer" Grid.Row="1" ClipToBounds="True">
+                <ListBox x:Name="BrowseList"
+                         ItemsSource="{Binding PreviewItems}"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         HorizontalContentAlignment="Stretch"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.ScrollChanged="OnBrowseListScrolled"
+                         PreviewMouseLeftButtonDown="OnPreviewEntryPreviewMouseDown"
+                         PreviewMouseLeftButtonUp="OnPreviewEntryPreviewMouseUp"
+                         LostMouseCapture="OnBrowseListLostMouseCapture"
+                         MouseMove="OnPreviewEntryMouseMove"
+                         MouseLeftButtonUp="OnPreviewEntryClick"
+                         MouseDoubleClick="OnPreviewEntryDoubleClick">
+                    <ListBox.RenderTransform>
+                        <TranslateTransform x:Name="BrowseListSlide" X="0" Y="0" />
+                    </ListBox.RenderTransform>
+                <!-- 空白处的右键菜单：行自己有菜单，所以这里只在行下面的空白区出现（与资源管理器一致）。 -->
+                <ListBox.ContextMenu>
+                    <ContextMenu MinWidth="196">
+                        <MenuItem Header="粘贴" Click="OnPasteMenuClick" InputGestureText="Ctrl+V"
+                                  ToolTip="把剪贴板里的文件/文件夹放进这一层（复制或剪切都接，同名自动加 (2)）" />
+                        <Separator />
+                        <MenuItem Header="刷新" Command="{Binding RefreshBrowseCommand}" InputGestureText="F5" />
+                    </ContextMenu>
+                </ListBox.ContextMenu>
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
                         <Setter Property="Padding" Value="8,5" />
@@ -820,7 +1007,7 @@
                                     <Border x:Name="Shell"
                                             Padding="{TemplateBinding Padding}"
                                             CornerRadius="7"
-                                            BorderThickness="1"
+                                            BorderThickness="1.5"
                                             BorderBrush="Transparent"
                                             Background="Transparent">
                                         <ContentPresenter />
@@ -829,11 +1016,14 @@
                                         <Trigger Property="IsMouseOver" Value="True">
                                             <Setter TargetName="Shell" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
                                         </Trigger>
-                                        <!-- 选中看条目自己的 IsSelected（右边正在看它 = 它亮），不是 ListBox 的选择 -->
+                                        <!-- 选中看条目自己的 IsSelected（右边正在看它 = 它亮），不是 ListBox 的选择。
+                                             围一圈 accent 蓝边 + 淡蓝底，和资源管理器选中一个文件的样子一致；
+                                             粗细固定 1.5，只换颜色，行高不会因为选中而抖。 -->
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                             <Setter TargetName="Shell" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                            <Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                         </DataTrigger>
-                                        <!-- 键盘焦点：描一根 accent 边（粗细本来就是 1，不会抖） -->
+                                        <!-- 键盘焦点：没选中时也描一根 accent 边，方向键走到哪一眼看得出来 -->
                                         <DataTrigger Binding="{Binding IsFocused}" Value="True">
                                             <Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                         </DataTrigger>
@@ -852,12 +1042,23 @@
                             -->
                             <Grid.ContextMenu>
                                 <ContextMenu MinWidth="196">
+                                    <MenuItem Header="粘贴" Click="OnPasteMenuClick" InputGestureText="Ctrl+V"
+                                              ToolTip="把剪贴板里的文件/文件夹放进这一层（复制或剪切都接，同名自动加 (2)）" />
+                                    <Separator />
                                     <MenuItem Header="打开"
                                               Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
                                               Command="{Binding OpenCommand}" />
+                                    <MenuItem Header="复制"
+                                              Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
+                                              InputGestureText="Ctrl+C"
+                                              ToolTip="把这些文件本身放进剪贴板（多选时整批），可粘贴到资源管理器/微信/别处"
+                                              Command="{Binding CopyCommand}" />
                                     <MenuItem Header="在资源管理器中显示"
                                               Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
                                               Command="{Binding RevealCommand}" />
+                                    <MenuItem Header="加入暂存区"
+                                              Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
+                                              Click="OnAddToShelfMenuClick" />
                                     <MenuItem Header="复制路径"
                                               Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
                                               Command="{Binding CopyPathCommand}" />
@@ -871,8 +1072,12 @@
                                               Command="{Binding RenameCommand}" />
                                     <MenuItem Header="移到回收站…"
                                               Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
-                                              ToolTip="进回收站，之后还能还原。整个面板里只有这里会动到磁盘。"
+                                              ToolTip="进回收站，之后还能还原。"
                                               Command="{Binding RecycleCommand}" />
+                                    <MenuItem Header="永久删除…"
+                                              Visibility="{Binding HasPath, Converter={StaticResource BoolToVis}}"
+                                              ToolTip="不进回收站，直接从磁盘上删掉，不可恢复。会先让你确认。"
+                                              Command="{Binding DeletePermanentlyCommand}" />
                                 </ContextMenu>
                             </Grid.ContextMenu>
                             <Grid.ColumnDefinitions>
@@ -884,7 +1089,11 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                            <StackPanel x:Name="RowNameContent"
+                                        Grid.Column="0"
+                                        Orientation="Horizontal"
+                                        HorizontalAlignment="Left"
+                                        Background="Transparent">
                                 <!--
                                   类型图标用 Windows 自己那一套（目录=文件夹，文件=关联类型的默认图标）。
                                   图标是异步回来的，回来之前画原来的字形占位，行高不许跳。
@@ -953,7 +1162,6 @@
 
             <!-- 橡皮筋矩形：与列表同一个格子、写在它之后才盖在它上面；IsHitTestVisible=False，绝不抢列表的点击 -->
             <Rectangle x:Name="BandRect"
-                       Grid.Row="1"
                        Width="0"
                        Height="0"
                        HorizontalAlignment="Left"
@@ -966,21 +1174,94 @@
                        Stroke="{DynamicResource AccentBrush}"
                        StrokeThickness="1"
                        Fill="{DynamicResource AccentSoftBrush}" />
+            <!-- 多选浮动批量操作栏：框选或 Ctrl/Shift 多选 ≥ 2 项时在列表底部浮出 -->
+            <Border HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,0,10"
+                    Padding="12,7"
+                    CornerRadius="12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource AccentBrush}"
+                    BorderThickness="1"
+                    Visibility="{Binding ShowBatchActionBar, Converter={StaticResource BoolToVis}}">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.28" Direction="270" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding BatchSelectionLabel}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentBrush}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,12,0" />
+                    <Button Content="加入暂存区"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="9,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding BatchAddToShelfCommand}" />
+                    <Button Content="复制文件"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="9,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding BatchCopyFilesCommand}" />
+                    <Button Content="复制路径"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="9,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding BatchCopyPathsCommand}" />
+                    <Button Content="移到回收站"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="9,4"
+                            Margin="0,0,6,0"
+                            Foreground="{DynamicResource InvalidBrush}"
+                            Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding BatchRecycleCommand}" />
+                    <Button Content="取消选择"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="9,4"
+                            Command="{Binding BatchClearSelectionCommand}" />
+                </StackPanel>
+            </Border>
+            </Grid>
         </Grid>
+
+        <!-- 可拖拽分隔条：允许按需拉宽或收窄右侧预览窗格 -->
+        <GridSplitter x:Name="PreviewSplitter"
+                      Grid.Row="2"
+                      Grid.Column="1"
+                      Width="10"
+                      Margin="3,44,3,0"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Stretch"
+                      Background="Transparent"
+                      Cursor="SizeWE"
+                      ShowsPreview="False"
+                      Visibility="{Binding IsFilePreviewOpen, Converter={StaticResource BoolToVis}}" />
 
         <!-- 内容窗格：只在选中文件时出现，主区那一列继续摆着这一层的列表 —— 两边同时可见。 -->
         <Border x:Name="PreviewPanel"
                 Grid.Row="2"
-                Grid.Column="1"
+                Grid.Column="2"
                 Width="520"
-                Margin="16,44,0,0"
+                MinWidth="340"
+                MaxWidth="780"
+                Margin="0,44,0,0"
                 VerticalAlignment="Stretch"
                 Background="{DynamicResource SurfaceBrush}"
                 BorderBrush="{DynamicResource StrokeBrush}"
                 BorderThickness="1"
                 CornerRadius="14"
                 Padding="16"
+                IsVisibleChanged="OnPreviewPanelVisibleChanged"
                 Visibility="{Binding IsFilePreviewOpen, Converter={StaticResource BoolToVis}}">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="PreviewPanelSlide" X="0" Y="0" />
+            </Border.RenderTransform>
             <!-- 开关绑在这个 Border 上（它的 DataContext 还是面板视图模型）。
                  绑到 FilePreviewControl 自己身上，等于拿它自己的 DataContext（一份文件预览）
                  去问「IsFilePreviewOpen」→ 属性不存在 → 绑定静默失败 → Visibility 停在默认值 Visible。 -->
@@ -1005,11 +1286,152 @@
             </Grid>
         </Border>
 
+        <!-- 跨目录拖拽暂存区（Shelf）：为空时自动收窄成一条轻量提示条，拖入文件后展开 -->
+        <Border x:Name="ShelfBar"
+                Grid.Row="3"
+                Grid.ColumnSpan="3"
+                Margin="0,10,0,0"
+                CornerRadius="12"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource StrokeBrush}"
+                BorderThickness="1"
+                AllowDrop="True"
+                DragEnter="OnShelfDragEnter"
+                DragLeave="OnShelfDragLeave"
+                DragOver="OnShelfDragOver"
+                Drop="OnShelfDrop">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="MinHeight" Value="38" />
+                    <Setter Property="Padding" Value="12,6" />
+                    <Setter Property="Opacity" Value="0.88" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasShelfItems}" Value="True">
+                            <Setter Property="MinHeight" Value="58" />
+                            <Setter Property="Padding" Value="14,10" />
+                            <Setter Property="Opacity" Value="1" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock Text="&#xE7B8;"
+                               FontFamily="Segoe MDL2 Assets"
+                               FontSize="15"
+                               Foreground="{DynamicResource AccentBrush}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0" />
+                    <TextBlock Text="{Binding ShelfSummary}"
+                               FontSize="12.5"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="10,0,0,0"
+                            Visibility="{Binding HasShelfItems, Converter={StaticResource BoolToVis}}">
+                    <Button Content="复制到此"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="10,5"
+                            Margin="0,0,6,0"
+                            ToolTip="将暂存区文件复制到当前浏览的文件夹"
+                            Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding CopyShelfToCurrentFolderCommand}" />
+                    <Button Content="移动到此"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="10,5"
+                            Margin="0,0,6,0"
+                            ToolTip="将暂存区文件移动到当前浏览的文件夹"
+                            Visibility="{Binding IsBrowsing, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding MoveShelfToCurrentFolderCommand}" />
+                    <Border Padding="10,5"
+                            Margin="0,0,6,0"
+                            CornerRadius="7"
+                            Cursor="SizeAll"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            ToolTip="按住这里可将暂存区所有文件一次性拖入微信、浏览器或资源管理器"
+                            PreviewMouseLeftButtonDown="OnShelfDragAllMouseDown"
+                            PreviewMouseMove="OnShelfDragAllMouseMove">
+                        <TextBlock Text="全部拖出"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentBrush}" />
+                    </Border>
+                    <Button Content="清空"
+                            Style="{StaticResource GhostButtonStyle}"
+                            FontSize="12"
+                            Padding="10,5"
+                            Command="{Binding ClearShelfCommand}" />
+                </StackPanel>
+
+                <ScrollViewer MaxHeight="104"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto"
+                              Style="{StaticResource ThinScrollViewerStyle}"
+                              Visibility="{Binding HasShelfItems, Converter={StaticResource BoolToVis}}">
+                    <ItemsControl ItemsSource="{Binding ShelfItems}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,2,6,2"
+                                        Padding="8,4"
+                                        CornerRadius="7"
+                                        Cursor="SizeAll"
+                                        Background="{DynamicResource SurfaceHoverBrush}"
+                                        BorderBrush="{DynamicResource StrokeBrush}"
+                                        BorderThickness="1"
+                                        ToolTip="{Binding FullPath}"
+                                        PreviewMouseLeftButtonDown="OnShelfChipMouseDown"
+                                        PreviewMouseMove="OnShelfChipMouseMove">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Image Source="{Binding Icon}" Width="15" Height="15" Margin="0,0,6,0" />
+                                        <TextBlock Text="{Binding Name}"
+                                                   FontSize="12"
+                                                   MaxWidth="150"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                        <Button Content="&#xE711;"
+                                                Width="18"
+                                                Height="18"
+                                                Margin="4,0,0,0"
+                                                FontSize="8.5"
+                                                Style="{StaticResource IconButtonStyle}"
+                                                Command="{Binding DataContext.RemoveFromShelfCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- 模态遮罩层：拦住背景误触，点空白处直接关闭当前浮层 -->
+        <Border x:Name="OverlayScrim"
+                Grid.Row="0"
+                Grid.RowSpan="4"
+                Grid.ColumnSpan="3"
+                Margin="-20,-16"
+                Background="#66000000"
+                Visibility="{Binding IsAnyOverlayVisible, Converter={StaticResource BoolToVis}}"
+                MouseLeftButtonDown="OnOverlayScrimClick" />
+
         <!-- 重命名浮层：只改 DeskMate 里的显示名 -->
         <Border x:Name="RenameOverlay"
                 Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.ColumnSpan="2"
+                Grid.RowSpan="4"
+                Grid.ColumnSpan="3"
                 Width="380"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
@@ -1019,6 +1441,9 @@
                 CornerRadius="14"
                 Padding="20"
                 Visibility="{Binding IsRenameVisible, Converter={StaticResource BoolToVis}}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Direction="270" />
+            </Border.Effect>
             <StackPanel>
                 <TextBlock Text="重命名显示名" Style="{StaticResource SectionTextStyle}" />
                 <TextBlock Text="只修改 DeskMate 卡片上显示的名字，磁盘上的文件夹名称不变。"
@@ -1043,8 +1468,8 @@
         <!-- 新建分组浮层：边输入边校验，不合法时「确认」置灰 -->
         <Border x:Name="NewGroupOverlay"
                 Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.ColumnSpan="2"
+                Grid.RowSpan="4"
+                Grid.ColumnSpan="3"
                 Width="380"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
@@ -1054,6 +1479,9 @@
                 CornerRadius="14"
                 Padding="20"
                 Visibility="{Binding IsNewGroupVisible, Converter={StaticResource BoolToVis}}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Direction="270" />
+            </Border.Effect>
             <StackPanel>
                 <TextBlock Text="新建分组" Style="{StaticResource SectionTextStyle}" />
                 <TextBlock Text="分组只是 DeskMate 里的归类方式，不会新建、移动或改名任何文件夹。"
@@ -1086,8 +1514,8 @@
         <!-- 重命名分组浮层：只改 Tab 上显示的名字，组里的文件夹与磁盘上的目录都不动 -->
         <Border x:Name="RenameGroupOverlay"
                 Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.ColumnSpan="2"
+                Grid.RowSpan="4"
+                Grid.ColumnSpan="3"
                 Width="380"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
@@ -1097,6 +1525,9 @@
                 CornerRadius="14"
                 Padding="20"
                 Visibility="{Binding IsRenameGroupVisible, Converter={StaticResource BoolToVis}}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Direction="270" />
+            </Border.Effect>
             <StackPanel>
                 <TextBlock Text="重命名分组" Style="{StaticResource SectionTextStyle}" />
                 <TextBlock Text="只改 Tab 上显示的名字。组里的文件夹靠分组 Id 关联，改名不会把它们弄丢。"
@@ -1129,8 +1560,8 @@
         <!-- 新建浮层：名字里有没有后缀决定建文件夹还是文件，所以把「将新建什么」实时写在下面 -->
         <Border x:Name="CreateEntryOverlay"
                 Grid.Row="0"
-                Grid.RowSpan="3"
-                Grid.ColumnSpan="2"
+                Grid.RowSpan="4"
+                Grid.ColumnSpan="3"
                 Width="520"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
@@ -1140,6 +1571,9 @@
                 CornerRadius="14"
                 Padding="20"
                 Visibility="{Binding IsCreateEntryVisible, Converter={StaticResource BoolToVis}}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.35" Direction="270" />
+            </Border.Effect>
             <StackPanel>
                 <TextBlock Text="新建文件夹 / 文件" Style="{StaticResource SectionTextStyle}" />
                 <TextBlock Text="选一个类型，再写名字。选 Word / Excel / PPT 会自动补上后缀，并且建出来的是能直接打开的文件（不是 0 字节的空壳）。「其他」那项自己带后缀，比如 main.c 就是 C 源文件。"

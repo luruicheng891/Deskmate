@@ -4,6 +4,7 @@ using DeskMate.App.ViewModels;
 using DeskMate.Core.Interfaces;
 using DeskMate.Core.Models;
 using DeskMate.Core.Services;
+using DeskMate.Core.Services.Media;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -38,6 +39,7 @@ public sealed class DockRunningSectionTests : IDisposable
             _windows,
             new FakeUsage(),
             new MediaSmtcWatcher(NullLogger<MediaSmtcWatcher>.Instance),
+            new NeteasePlaybackProbe(NullLogger<NeteasePlaybackProbe>.Instance),
             NullLogger<DockViewModel>.Instance);
         _dock.MusicWidgetEnabled = false;
     }
@@ -60,6 +62,23 @@ public sealed class DockRunningSectionTests : IDisposable
     public async Task AlreadyPinnedApp_IsNotDuplicated()
     {
         _probe.Apps.Add(new RunningApp(@"C:\Windows\notepad.exe", "notepad", new DateTime(2026, 1, 1)));
+
+        await _dock.LoadAsync();
+
+        Assert.Equal(2, _dock.Items.Count);
+        Assert.Single(_dock.Items, item => item.DisplayName == "记事本");
+        Assert.True(_dock.Items[0].IsRunning);
+    }
+
+    [Fact]
+    public async Task PinnedApp_WithChangedInstallPath_IsNotDuplicated()
+    {
+        // Store 应用升级后安装目录带版本号，固定项里的旧路径和运行中的新路径对不上。
+        // 只看完整路径的话，固定项旁边会再冒出一个一模一样的运行图标。
+        _probe.Apps.Add(new RunningApp(
+            @"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe",
+            "notepad",
+            new DateTime(2026, 1, 1)));
 
         await _dock.LoadAsync();
 
@@ -276,6 +295,202 @@ public sealed class DockRunningSectionTests : IDisposable
         Assert.Equal(44, AppConfig.DockIconSizeMedium);
     }
 
+    [Fact]
+    public async Task DockLaunch_CallsSummonFromTray_EvenBeforePollingMarksItemRunning_AndDoesNotLaunchSecondProcess()
+    {
+        var exe = _temp.File("MyTrayApp.exe");
+        await File.WriteAllTextAsync(exe, string.Empty);
+
+        var config = new ConfigService(NullLogger<ConfigService>.Instance, _temp.File("tray-config.json"));
+        config.Current.DockItems.Add(new DockItem
+        {
+            Id = "tray-1",
+            DisplayName = "我的托盘应用",
+            TargetPath = exe,
+            Order = 0,
+            IsPinned = true,
+        });
+
+        var launcher = new FakeLauncher();
+        var probe = new FakeProbe();
+        var windows = new FakeWindows { SummonResult = true, RestoreResult = true };
+        var dock = new DockViewModel(
+            config,
+            new FakeIcons(),
+            launcher,
+            probe,
+            windows,
+            new FakeUsage(),
+            new MediaSmtcWatcher(NullLogger<MediaSmtcWatcher>.Instance),
+            new NeteasePlaybackProbe(NullLogger<NeteasePlaybackProbe>.Instance),
+            NullLogger<DockViewModel>.Instance)
+        {
+            MusicWidgetEnabled = false,
+        };
+
+        await dock.LoadAsync();
+        var item = Assert.Single(dock.Items);
+        Assert.False(item.IsRunning);
+
+        await dock.LaunchItemAsync("tray-1");
+
+        Assert.Equal(new[] { "SwitchTo", "SummonFromTray" }, windows.CallLog);
+        Assert.Empty(launcher.LaunchedPaths);
+        Assert.True(item.IsRunning);
+    }
+
+    [Fact]
+    public async Task DockLaunch_SuppressesDuplicateLaunch_WhileNewlyStartedProcessIsStillColdStarting()
+    {
+        var exe = _temp.File("MyColdApp.exe");
+        await File.WriteAllTextAsync(exe, string.Empty);
+
+        var config = new ConfigService(NullLogger<ConfigService>.Instance, _temp.File("cold-config.json"));
+        config.Current.DockItems.Add(new DockItem
+        {
+            Id = "cold-1",
+            DisplayName = "冷启动应用",
+            TargetPath = exe,
+            Order = 0,
+            IsPinned = true,
+        });
+
+        var launcher = new FakeLauncher();
+        var probe = new FakeProbe();
+        var windows = new FakeWindows();
+        var dock = new DockViewModel(
+            config,
+            new FakeIcons(),
+            launcher,
+            probe,
+            windows,
+            new FakeUsage(),
+            new MediaSmtcWatcher(NullLogger<MediaSmtcWatcher>.Instance),
+            new NeteasePlaybackProbe(NullLogger<NeteasePlaybackProbe>.Instance),
+            NullLogger<DockViewModel>.Instance)
+        {
+            MusicWidgetEnabled = false,
+        };
+
+        await dock.LoadAsync();
+
+        // 第一次点击：正常交给系统启动
+        await dock.LaunchItemAsync("cold-1");
+        Assert.Single(launcher.LaunchedPaths);
+
+        // 模拟进程已起但尚未建出窗口（冷启动中），用户立刻再次点击
+        probe.ExtraNames.Add("MyColdApp");
+        await dock.LaunchItemAsync("cold-1");
+
+        Assert.Single(launcher.LaunchedPaths);
+        Assert.Equal(DockIndicatorKind.ColdStarting, dock.Items[0].IndicatorKind);
+        Assert.Contains("正在启动中", dock.Items[0].TooltipText);
+
+        // 窗口就位并获焦后：冷启动态自动退出，切换为前台活动应用态
+        probe.Apps.Add(new RunningApp(exe, "冷启动应用", DateTime.UtcNow, WindowCount: 1, IsForeground: true));
+        await dock.RefreshRunningStateAsync(checkPathsOnDisk: false);
+
+        Assert.False(dock.Items[0].IsColdStarting);
+        Assert.Equal(DockIndicatorKind.Foreground, dock.Items[0].IndicatorKind);
+        Assert.Contains("当前活动应用", dock.Items[0].TooltipText);
+    }
+
+    [Fact]
+    public async Task IndicatorKind_DistinguishesOpenMultiWindowForegroundAndTrayHidden()
+    {
+        _probe.Apps.Add(new RunningApp(@"C:\Windows\notepad.exe", "notepad", new DateTime(2026, 1, 1), WindowCount: 1, IsForeground: false));
+        _probe.Apps.Add(new RunningApp(@"C:\VS\Code.exe", "Code", new DateTime(2026, 1, 2), WindowCount: 3, IsForeground: false));
+        _probe.Apps.Add(new RunningApp(@"C:\Tools\Alpha\Alpha.exe", "Alpha", new DateTime(2026, 1, 3), WindowCount: 1, IsForeground: true));
+
+        await _dock.LoadAsync();
+
+        var notepad = _dock.Items.Single(entry => entry.DisplayName == "记事本");
+        var code = _dock.Items.Single(entry => entry.DisplayName == "代码");
+        var alpha = _dock.Items.Single(entry => entry.DisplayName == "Alpha");
+        code.IsValid = true;
+
+        Assert.Equal(DockIndicatorKind.Open, notepad.IndicatorKind);
+        Assert.Equal(DockIndicatorKind.MultiWindow, code.IndicatorKind);
+        Assert.Equal(DockIndicatorKind.Foreground, alpha.IndicatorKind);
+        Assert.Contains("3 个窗口", code.TooltipText);
+
+        // 记事本窗口全部关闭但进程仍在（缩回托盘）
+        _probe.Apps.RemoveAll(app => app.ExecutablePath.EndsWith("notepad.exe", StringComparison.OrdinalIgnoreCase));
+        _probe.ExtraNames.Add("notepad");
+        await _dock.RefreshRunningStateAsync(checkPathsOnDisk: false);
+
+        Assert.Equal(DockIndicatorKind.TrayHidden, notepad.IndicatorKind);
+        Assert.Contains("缩回了托盘", notepad.TooltipText);
+    }
+
+    [Fact]
+    public async Task DockPosition_StaysInSyncWithIsVertical()
+    {
+        _config.Current.DockPosition = "Right";
+        await _dock.LoadAsync();
+
+        Assert.Equal("Right", _dock.DockPosition);
+        Assert.True(_dock.IsVertical);
+
+        _dock.IsVertical = false;
+        Assert.Equal("Bottom", _dock.DockPosition);
+    }
+
+    [Fact]
+    public async Task LauncherChildHelperProcess_DoesNotDuplicatePinnedApp_AndUpdatesPinnedState()
+    {
+        _config.Current.DockItems.Add(new DockItem
+        {
+            DisplayName = "Steam",
+            TargetPath = @"D:\Steam\Steam.exe",
+            Order = 2,
+            IsPinned = true,
+        });
+
+        _probe.ExtraNames.Add("steam");
+        _probe.Apps.Add(new RunningApp(
+            @"D:\Steam\bin\cef\cef.win64\steamwebhelper.exe",
+            "Steam Client WebHelper",
+            new DateTime(2026, 1, 1),
+            WindowCount: 1,
+            IsForeground: true,
+            AncestorPaths: [@"D:\Steam\Steam.exe"]));
+
+        await _dock.LoadAsync();
+
+        Assert.Single(_dock.Items, item => item.DisplayName == "Steam");
+        Assert.DoesNotContain(_dock.Items, item => item.DisplayName == "Steam Client WebHelper");
+
+        var steam = _dock.Items.Single(item => item.DisplayName == "Steam");
+        Assert.True(steam.IsRunning);
+        Assert.False(steam.IsHiddenInTray);
+        Assert.Equal(DockIndicatorKind.Foreground, steam.IndicatorKind);
+    }
+
+    [Fact]
+    public async Task SteamGameLaunchedUnderSteamApps_StillAppearsInRunningSection()
+    {
+        _config.Current.DockItems.Add(new DockItem
+        {
+            DisplayName = "Steam",
+            TargetPath = @"D:\Steam\Steam.exe",
+            Order = 2,
+            IsPinned = true,
+        });
+
+        _probe.Apps.Add(new RunningApp(
+            @"D:\Steam\steamapps\common\MyGame\Game.exe",
+            "MyGame",
+            new DateTime(2026, 1, 1),
+            WindowCount: 1,
+            IsForeground: true,
+            AncestorPaths: [@"D:\Steam\Steam.exe"]));
+
+        await _dock.LoadAsync();
+
+        Assert.Contains(_dock.Items, item => item.DisplayName == "MyGame" && !item.IsPinned);
+    }
+
     public void Dispose() => _temp.Dispose();
 
     private sealed class FakeProbe : IProcessProbeService
@@ -350,9 +565,9 @@ public sealed class DockRunningSectionTests : IDisposable
 
     private sealed class FakeLauncher : IAppLauncherService
     {
-        public void Launch(string path)
-        {
-        }
+        public List<string> LaunchedPaths { get; } = [];
+
+        public void Launch(string path) => LaunchedPaths.Add(path);
 
         public void OpenInExplorer(string path)
         {
@@ -368,6 +583,14 @@ public sealed class DockRunningSectionTests : IDisposable
 
     private sealed class FakeWindows : IWindowService
     {
+        public List<string> CallLog { get; } = [];
+
+        public bool SwitchResult { get; set; }
+
+        public bool SummonResult { get; set; }
+
+        public bool RestoreResult { get; set; }
+
         public Task<IReadOnlyList<AppWindowInfo>> GetWindowsAsync(string executablePath)
             => Task.FromResult<IReadOnlyList<AppWindowInfo>>([]);
 
@@ -376,9 +599,27 @@ public sealed class DockRunningSectionTests : IDisposable
 
         public AppWindowInfo? PickClickTarget(IReadOnlyList<AppWindowInfo> windows, nint foregroundHandle) => null;
 
-        public Task<bool> SwitchToAsync(string executablePath) => Task.FromResult(false);
+        public AppWindowInfo? PickRaiseTarget(IReadOnlyList<AppWindowInfo> windows, string? titleHint) => null;
 
-        public Task<bool> RestoreFromTrayAsync(string executablePath) => Task.FromResult(false);
+        public Task<bool> SummonFromTrayAsync(string executablePath, string? displayName)
+        {
+            CallLog.Add("SummonFromTray");
+            return Task.FromResult(SummonResult);
+        }
+
+        public Task<int> HideBlankHelperWindowsAsync(string processName, nint exceptHandle) => Task.FromResult(0);
+
+        public Task<bool> SwitchToAsync(string executablePath)
+        {
+            CallLog.Add("SwitchTo");
+            return Task.FromResult(SwitchResult);
+        }
+
+        public Task<bool> RestoreFromTrayAsync(string executablePath)
+        {
+            CallLog.Add("RestoreFromTray");
+            return Task.FromResult(RestoreResult);
+        }
 
         public bool Activate(AppWindowInfo window) => false;
 

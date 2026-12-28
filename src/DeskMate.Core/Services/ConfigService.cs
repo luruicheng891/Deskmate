@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeskMate.Core.Interfaces;
 using DeskMate.Core.Models;
 using DeskMate.Interop;
@@ -74,6 +75,9 @@ public sealed class ConfigService : IConfigService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            // 兼容旧版明文 Key 与新版 DPAPI 密文 Key，内存中始终保持明文供设置页与 AI 服务使用。
+            loaded.AiApiKey = SecretProtector.Unprotect(loaded.AiApiKey);
+
             _current = loaded;
             _logger.LogInformation("配置已载入，Dock {DockCount} 项、文件夹 {FolderCount} 项",
                 _current.DockItems.Count, _current.Folders.Count);
@@ -113,7 +117,16 @@ public sealed class ConfigService : IConfigService
     public async Task SaveAsync()
     {
         // 序列化在锁外做，锁里只留磁盘 IO，避免持锁时间被 JSON 计算放大。
-        var json = JsonSerializer.Serialize(_current, JsonOptions);
+        // 落盘前用 DPAPI 加密 AI API Key（不修改内存中的 _current，避免并发读取拿到密文）。
+        var node = JsonSerializer.SerializeToNode(_current, JsonOptions)?.AsObject();
+        if (node is not null && !string.IsNullOrEmpty(_current.AiApiKey))
+        {
+            node["aiApiKey"] = SecretProtector.Protect(_current.AiApiKey);
+        }
+
+        var json = node is not null
+            ? node.ToJsonString(JsonOptions)
+            : JsonSerializer.Serialize(_current, JsonOptions);
 
         await _writeGate.WaitAsync();
         try

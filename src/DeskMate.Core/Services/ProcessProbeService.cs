@@ -34,14 +34,22 @@ public sealed class ProcessProbeService : IProcessProbeService
         if (ShellLink.IsShortcut(path))
         {
             // 解析 .lnk 是 COM 调用，必须放到 STA 线程。
-            var target = await _sta.RunAsync(() => ShellLink.ResolveTarget(path));
-            if (string.IsNullOrWhiteSpace(target))
+            var link = await _sta.RunAsync(() => ShellLink.Resolve(path));
+
+            if (!string.IsNullOrWhiteSpace(link.Target))
             {
-                _logger.LogDebug("快捷方式 {Path} 解析不到目标，按自身路径判断", path);
+                resolved = link.Target;
+            }
+            else if (link.IconPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                // 系统自带的壳快捷方式（「文件资源管理器」就是典型）没有 Target，只写了图标位置
+                // （%windir%\explorer.exe,0）。用户固定它之后，这里必须认出运行中的 explorer.exe，
+                // 否则运行区会再冒出一个重复的图标。
+                resolved = link.IconPath;
             }
             else
             {
-                resolved = target;
+                _logger.LogDebug("快捷方式 {Path} 解析不到目标，按自身路径判断", path);
             }
         }
 
@@ -100,8 +108,10 @@ public sealed class ProcessProbeService : IProcessProbeService
         // 后者太松：PixPin 常驻后台时也会报一个 1x1 的窗口，TextInputHost 报的是输入法浮层，
         // 而任务栏溢出窗、IME 宿主这类也没有主窗口 —— 用窗口判定能一次性把这些都排除掉。
         var windowsByProcess = WindowDiscovery.GetWindowsGroupedByProcess();
+        var foregroundHandle = WindowDiscovery.GetForeground();
 
-        // 同一个程序常开多个进程（浏览器、Electron 全家桶），按 exe 路径归并，只留启动最早的那个。
+        // 同一个程序常开多个进程（浏览器、Electron 全家桶），按 exe 路径归并，只留启动最早的那个，
+        // 同时把各进程的可见窗口数和前台命中状态合并到一条里。
         var byPath = new Dictionary<string, RunningApp>(StringComparer.OrdinalIgnoreCase);
         var processes = Array.Empty<Process>();
 
@@ -117,6 +127,12 @@ public sealed class ProcessProbeService : IProcessProbeService
 
         try
         {
+            var processById = new Dictionary<int, Process>(processes.Length);
+            foreach (var process in processes)
+            {
+                processById[process.Id] = process;
+            }
+
             foreach (var process in processes)
             {
                 if (process.Id == Environment.ProcessId)
@@ -135,14 +151,34 @@ public sealed class ProcessProbeService : IProcessProbeService
                     continue;
                 }
 
+                var processForeground = foregroundHandle != IntPtr.Zero
+                    && windows.Any(window => window.Handle == foregroundHandle);
                 var started = SafeStartTime(process);
-                if (byPath.TryGetValue(path, out var existing)
-                    && (existing.StartedAt ?? DateTime.MaxValue) <= (started ?? DateTime.MaxValue))
+                var ancestors = CollectAncestorPaths(process.Id, processById);
+
+                if (byPath.TryGetValue(path, out var existing))
                 {
+                    var earliest = (existing.StartedAt ?? DateTime.MaxValue) <= (started ?? DateTime.MaxValue)
+                        ? existing.StartedAt
+                        : started;
+                    var mergedAncestors = MergeAncestors(existing.AncestorPaths, ancestors);
+                    byPath[path] = existing with
+                    {
+                        StartedAt = earliest,
+                        WindowCount = existing.WindowCount + windows.Count,
+                        IsForeground = existing.IsForeground || processForeground,
+                        AncestorPaths = mergedAncestors,
+                    };
                     continue;
                 }
 
-                byPath[path] = new RunningApp(path, DisplayNameOf(path, process.ProcessName), started);
+                byPath[path] = new RunningApp(
+                    path,
+                    DisplayNameOf(path, process.ProcessName),
+                    started,
+                    windows.Count,
+                    processForeground,
+                    ancestors);
             }
         }
         finally
@@ -158,6 +194,59 @@ public sealed class ProcessProbeService : IProcessProbeService
             .ThenBy(app => app.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     });
+
+    private static IReadOnlyList<string>? CollectAncestorPaths(int processId, IReadOnlyDictionary<int, Process> processById)
+    {
+        List<string>? ancestors = null;
+        var currentId = processId;
+        var visited = new HashSet<int> { currentId };
+
+        for (var depth = 0; depth < 2; depth++)
+        {
+            if (!ProcessTreeInterop.TryGetParentProcessId(currentId, out var parentId)
+                || !visited.Add(parentId)
+                || !processById.TryGetValue(parentId, out var parent))
+            {
+                break;
+            }
+
+            var parentPath = SafeMainModulePath(parent);
+            if (!string.IsNullOrWhiteSpace(parentPath))
+            {
+                ancestors ??= new List<string>(2);
+                ancestors.Add(parentPath);
+            }
+
+            currentId = parentId;
+        }
+
+        return ancestors;
+    }
+
+    private static IReadOnlyList<string>? MergeAncestors(
+        IReadOnlyList<string>? existing, IReadOnlyList<string>? incoming)
+    {
+        if (incoming is null || incoming.Count == 0)
+        {
+            return existing;
+        }
+
+        if (existing is null || existing.Count == 0)
+        {
+            return incoming;
+        }
+
+        var merged = new List<string>(existing);
+        foreach (var path in incoming)
+        {
+            if (!merged.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                merged.Add(path);
+            }
+        }
+
+        return merged;
+    }
 
     /// <summary>
     /// 主模块路径。32/64 位不匹配或没权限的进程读不到，跳过而不是报错。

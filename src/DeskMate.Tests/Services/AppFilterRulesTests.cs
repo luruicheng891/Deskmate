@@ -46,6 +46,45 @@ public class AppFilterRulesTests
     public void IsNoise_KeepsRealApplications(string name, string target)
         => Assert.False(AppFilterRules.IsNoise(App(name, target)));
 
+    [Theory]
+    [InlineData("7-Zip Help", @"D:\7-zip.chm")]
+    [InlineData("Inno Setup Documentation", @"C:\Program Files\Inno Setup 6\ISetup.chm")]
+    [InlineData("Inno Setup Revision History", @"C:\Program Files\Inno Setup 6\whatsnew.htm")]
+    [InlineData("ST-LINK User Manual", @"D:\ST-LINK-Utility\Docs\STLink_UM.pdf")]
+    [InlineData("Documentation for Desktop Apps", @"E:\Windows Kits\10\Shortcuts\DesktopAppsDocumentation.url")]
+    [InlineData("Wallpaper Engine：壁纸引擎", @"E:\Desktop\Wallpaper Engine.url")]
+    [InlineData("XAMPP htdocs folder", @"D:\xampp\htdocs")]
+    [InlineData("File Explorer", @"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\File Explorer.lnk")]
+    [InlineData("Run", @"C:\Users\A\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Run.lnk")]
+    public void IsNoise_BlocksLinksThatDoNotStartAnApp(string name, string target)
+        => Assert.True(AppFilterRules.IsNoise(App(name, target)));
+
+    [Theory]
+    [InlineData("wab", @"C:\Program Files\Windows Mail\wab.exe")]
+    [InlineData("wabmig", @"C:\Program Files\Windows Mail\wabmig.exe")]
+    [InlineData("msoxmled", @"C:\Program Files\Microsoft Office\Root\OFFICE16\MSOXMLED.EXE")]
+    [InlineData("licensemanagershellext", @"C:\Windows\System32\licensemanagershellext.exe")]
+    [InlineData("WindowsPackageManagerServer", @"C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.29.380.0_x64__8wekyb3d8bbwe\WindowsPackageManagerServer.exe")]
+    [InlineData("TabTip", @"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe")]
+    [InlineData("IEDIAG", @"C:\Program Files\Internet Explorer\IEDIAGCMD.EXE")]
+    [InlineData("Create USB Recovery", @"C:\Windows\System32\RecoveryDrive.exe")]
+    [InlineData("x64 Native Tools Command Prompt for VS", @"C:\Windows\System32\cmd.exe")]
+    [InlineData("Debuggable Package Manager", @"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe")]
+    [InlineData("Windows Software Development Kit", @"C:\Windows\explorer.exe")]
+    public void IsNoise_BlocksBackgroundHelpersAndDevKitLinks(string name, string target)
+        => Assert.True(AppFilterRules.IsNoise(App(name, target)));
+
+    /// <summary>用户自己放进启动台文件夹的网页/文档快捷方式照显示 —— 那是明确意图，不能替用户做决定。</summary>
+    [Fact]
+    public void IsNoise_KeepsAnythingTheUserAddedToTheLaunchpad()
+        => Assert.False(AppFilterRules.IsNoise(new AppInfo
+        {
+            Id = @"E:\Desktop\Wallpaper Engine.url",
+            Name = "Wallpaper Engine",
+            Path = @"C:\Users\A\AppData\Roaming\DeskMate\Launchpad\Wallpaper Engine.lnk",
+            Source = "Launchpad",
+        }));
+
     [Fact]
     public void IsNoise_BlocksEntriesWithoutName()
         => Assert.True(AppFilterRules.IsNoise(new AppInfo { Id = @"C:\A\B.EXE", Name = "  ", Path = @"C:\A\B.EXE" }));

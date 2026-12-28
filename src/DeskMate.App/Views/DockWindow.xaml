@@ -109,7 +109,9 @@
              两层的外边距都跟着 ShellMargin 走：上边多出来的是透明余量，给悬停放大向上生长用（窗口按布局尺寸裁内容）。 -->
         <Border x:Name="Backdrop"
                 Margin="{Binding ShellMargin}"
-                CornerRadius="16"
+                CornerRadius="18"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource DockBorderBrush}"
                 Background="{DynamicResource DockBackgroundBrush}" />
 
         <Border x:Name="Chrome"
@@ -129,26 +131,124 @@
                         Click="OnLauncherButtonClick">
                     <Viewbox Width="{Binding IconSize}" Height="{Binding IconSize}" Margin="4">
                         <Canvas Width="24" Height="24">
-                            <Rectangle Canvas.Left="1" Canvas.Top="1" Width="10" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource AccentBrush}" />
-                            <Rectangle Canvas.Left="13" Canvas.Top="1" Width="10" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource AccentBrush}" Opacity="0.75" />
-                            <Rectangle Canvas.Left="1" Canvas.Top="13" Width="10" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource AccentBrush}" Opacity="0.75" />
-                            <Rectangle Canvas.Left="13" Canvas.Top="13" Width="10" Height="10" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource AccentBrush}" Opacity="0.5" />
+                            <Rectangle Canvas.Left="2" Canvas.Top="2" Width="9" Height="9" RadiusX="2.8" RadiusY="2.8">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#60A5FA" Offset="0" />
+                                        <GradientStop Color="#2563EB" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Rectangle Canvas.Left="13" Canvas.Top="2" Width="9" Height="9" RadiusX="2.8" RadiusY="2.8">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#A78BFA" Offset="0" />
+                                        <GradientStop Color="#7C3AED" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Rectangle Canvas.Left="2" Canvas.Top="13" Width="9" Height="9" RadiusX="2.8" RadiusY="2.8">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#34D399" Offset="0" />
+                                        <GradientStop Color="#059669" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Rectangle Canvas.Left="13" Canvas.Top="13" Width="9" Height="9" RadiusX="2.8" RadiusY="2.8">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#FBBF24" Offset="0" />
+                                        <GradientStop Color="#F97316" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
                         </Canvas>
                     </Viewbox>
                 </Button>
 
-                <!-- 左端第二个：文件夹管理。DeskMate 只引用路径，不移动任何文件 -->
+                <!-- 左端第二个：便签应用入口（位于文件管理器左边）。单击打开/恢复/收起，双击新建一张 -->
+                <Button x:Name="StickyNoteButton"
+                        Style="{StaticResource DockBarButtonStyle}"
+                        ToolTip="便签 · 单击打开 / 恢复 / 隐藏 · 双击新建一张便签"
+                        PreviewMouseLeftButtonDown="OnStickyNoteMouseDown">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="新建便签（双击图标）" Click="OnStickyNoteMenuNewClick" />
+                            <MenuItem Header="显示全部便签" Click="OnStickyNoteMenuShowAllClick" />
+                            <MenuItem Header="隐藏全部到 Dock" Click="OnStickyNoteMenuHideAllClick" />
+                            <Separator />
+                            <MenuItem Header="AI 润色设置…" Click="OnStickyNoteMenuSettingsClick" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                    <Grid>
+                        <Viewbox Width="{Binding IconSize}" Height="{Binding IconSize}" Margin="4">
+                            <Canvas Width="24" Height="24">
+                                <!-- 便签主体（柔和奶油金渐变） -->
+                                <Path Data="M4,2.5 L20,2.5 A2,2 0 0 1 22,4.5 L22,15.5 L15.5,22 L4,22 A2,2 0 0 1 2,20 L2,4.5 A2,2 0 0 1 4,2.5 Z">
+                                    <Path.Fill>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                            <GradientStop Color="#FEF08A" Offset="0" />
+                                            <GradientStop Color="#FACC15" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Path.Fill>
+                                </Path>
+                                <!-- 右下角折角 -->
+                                <Path Data="M15.5,22 L15.5,17 A1.5,1.5 0 0 1 17,15.5 L22,15.5 Z"
+                                      Fill="#EAB308" />
+                                <!-- 内部文字线条 -->
+                                <Rectangle Canvas.Left="5.5" Canvas.Top="7" Width="13" Height="1.8" RadiusX="0.9" RadiusY="0.9" Fill="#92400E" Opacity="0.55" />
+                                <Rectangle Canvas.Left="5.5" Canvas.Top="11" Width="10.5" Height="1.8" RadiusX="0.9" RadiusY="0.9" Fill="#92400E" Opacity="0.45" />
+                                <Rectangle Canvas.Left="5.5" Canvas.Top="15" Width="7" Height="1.8" RadiusX="0.9" RadiusY="0.9" Fill="#92400E" Opacity="0.38" />
+                            </Canvas>
+                        </Viewbox>
+                        <!-- 运行/隐藏状态指示点 -->
+                        <Border x:Name="StickyNoteIndicator"
+                                Width="5"
+                                Height="3.5"
+                                CornerRadius="1.75"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Bottom"
+                                Margin="0,0,0,0.5"
+                                Background="{DynamicResource AccentBrush}"
+                                Visibility="Collapsed"
+                                IsHitTestVisible="False" />
+                    </Grid>
+                </Button>
+
+                <!-- 左端第三个：文件夹管理。DeskMate 只引用路径，不移动任何文件 -->
                 <Button x:Name="FolderButton"
                         Style="{StaticResource DockBarButtonStyle}"
                         ToolTip="文件夹管理（只引用路径，不会移动或改名你桌面上的任何文件）"
                         Click="OnFolderButtonClick">
                     <Viewbox Width="{Binding IconSize}" Height="{Binding IconSize}" Margin="4">
                         <Canvas Width="24" Height="24">
-                            <Rectangle Canvas.Left="2" Canvas.Top="3.5" Width="9" Height="4.5" RadiusX="1.5" RadiusY="1.5" Fill="{DynamicResource AccentBrush}" />
-                            <Rectangle Canvas.Left="2" Canvas.Top="7" Width="20" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource AccentBrush}" Opacity="0.8" />
+                            <!-- 后层标签页 -->
+                            <Path Data="M4,4 L9.5,4 A1.5,1.5 0 0 1 10.7,4.6 L12.2,6.6 L20,6.6 A2,2 0 0 1 22,8.6 L22,18.5 A2,2 0 0 1 20,20.5 L4,20.5 A2,2 0 0 1 2,18.5 L2,6 A2,2 0 0 1 4,4 Z"
+                                  Fill="#3B82F6" />
+                            <!-- 前层文件夹封面 -->
+                            <Rectangle Canvas.Left="2" Canvas.Top="8.5" Width="20" Height="12" RadiusX="2.5" RadiusY="2.5">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#93C5FD" Offset="0" />
+                                        <GradientStop Color="#60A5FA" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Rectangle Canvas.Left="2" Canvas.Top="8.5" Width="20" Height="1" Fill="#FFFFFF" Opacity="0.35" />
                         </Canvas>
                     </Viewbox>
                 </Button>
+
+                <!-- 内置工具区与应用区之间的柔和分隔线 -->
+                <Border x:Name="BuiltInSeparator"
+                        Width="1"
+                        Height="26"
+                        Margin="6,0,4,0"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource StrokeBrush}"
+                        Opacity="0.85" />
 
                 <ItemsControl x:Name="ItemsHost"
                               Margin="4,0"
@@ -173,5 +273,13 @@
                 </Button>
             </StackPanel>
         </Border>
+
+        <!--
+          图标增删的过渡层：被移除的那一枚会在这里以「幽灵」身份再淡出 170ms。
+          元素已经从 ItemsControl 里拿掉了，但视觉上要有一个收尾，不能啪地消失。
+        -->
+        <Canvas x:Name="AnimationLayer"
+                IsHitTestVisible="False"
+                ClipToBounds="False" />
     </Grid>
 </Window>

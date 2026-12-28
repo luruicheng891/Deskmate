@@ -1,0 +1,30 @@
+<Window x:Class="DeskMate.App.Views.TaskbarBandWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DeskMate 任务栏底边"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        Focusable="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+      原来 Windows 任务栏占的那一条（Dock 左右两侧的空白带）。
+      只负责把右键接住，别让菜单穿透到桌面。左键不做事，和真实任务栏的空白处一致。
+      颜色必须带 1/255 的透明度而不是 Transparent：分层窗口（AllowsTransparency）的点击
+      是 OS 按像素透明度判定的，alpha=0 的地方 WindowFromPoint 直接跳过、消息永远到不了这里；
+      alpha=1 肉眼看不出来，但足以让这一条成为可点区域。
+    -->
+    <Border Background="#01FFFFFF">
+        <Border.ContextMenu>
+            <ContextMenu MinWidth="180">
+                <MenuItem Header="任务管理器" Click="OnTaskManagerClick" />
+                <MenuItem Header="DeskMate 设置" Click="OnSettingsClick" />
+            </ContextMenu>
+        </Border.ContextMenu>
+    </Border>
+</Window>

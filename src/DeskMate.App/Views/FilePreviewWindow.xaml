@@ -11,7 +11,7 @@
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
-        ResizeMode="CanResizeWithGrip"
+        ResizeMode="NoResize"
         ShowInTaskbar="True"
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True"
@@ -22,49 +22,128 @@
       放大窗口：右侧那一栏只有 420 DIP，长文与 PDF 在里面读着累。
       内容和窄栏共用 FilePreviewControl，所以两处看到的排版一定一致；DataContext 也是同一个视图模型，
       在这里翻到第 8 页，窄栏也停在第 8 页。
+      阴影拆为独立底层，避免 DropShadowEffect 模糊正文/PDF；左下与右下提供贴合圆角的自定义缩放手柄。
     -->
-    <Border Margin="16"
-            Padding="20,14"
-            CornerRadius="16"
-            Background="{DynamicResource WindowBackgroundBrush}"
-            BorderBrush="{DynamicResource StrokeBrush}"
-            BorderThickness="1">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="28" ShadowDepth="5" Opacity="0.32" Direction="270" />
-        </Border.Effect>
+    <Grid Margin="16">
+        <Border CornerRadius="16"
+                Background="{DynamicResource WindowBackgroundBrush}"
+                BorderBrush="{DynamicResource StrokeBrush}"
+                BorderThickness="1">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="5" Opacity="0.32" Direction="270" />
+            </Border.Effect>
+        </Border>
 
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
+        <Border Padding="20,14"
+                CornerRadius="16"
+                Background="{DynamicResource WindowBackgroundBrush}"
+                BorderBrush="{DynamicResource StrokeBrush}"
+                BorderThickness="1">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
 
-            <DockPanel Grid.Row="0" Margin="0,0,0,10">
-                <Button DockPanel.Dock="Right"
-                        Content="&#xE711;"
-                        Style="{StaticResource IconButtonStyle}"
-                        ToolTip="关闭（Esc）"
-                        Click="OnCloseClick" />
-                <Button DockPanel.Dock="Right"
-                        Content="&#xE838;"
-                        Style="{StaticResource IconButtonStyle}"
-                        ToolTip="在资源管理器中显示"
-                        Command="{Binding RevealCommand}" />
-                <Button DockPanel.Dock="Right"
-                        Content="&#xE8E5;"
-                        Style="{StaticResource IconButtonStyle}"
-                        ToolTip="用默认程序打开（预览只是看，改不了它）"
-                        Command="{Binding OpenCommand}" />
+                <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                    <Button DockPanel.Dock="Right"
+                            Content="&#xE711;"
+                            Style="{StaticResource IconButtonStyle}"
+                            ToolTip="关闭（Esc）"
+                            Click="OnCloseClick" />
+                    <Button DockPanel.Dock="Right"
+                            Content="&#xE838;"
+                            Style="{StaticResource IconButtonStyle}"
+                            ToolTip="在资源管理器中显示"
+                            Command="{Binding RevealCommand}" />
+                    <Button DockPanel.Dock="Right"
+                            Content="&#xE8E5;"
+                            Style="{StaticResource IconButtonStyle}"
+                            ToolTip="用默认程序打开（预览只是看，改不了它）"
+                            Command="{Binding OpenCommand}" />
 
-                <!-- 文件名与大小那两行由下面的 FilePreviewControl 自己画（窄栏里也有），这里只补一句它在哪 -->
-                <TextBlock VerticalAlignment="Center"
-                           FontSize="11.5"
-                           TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource TextSecondaryBrush}"
-                           Text="{Binding DirectoryPath}" />
-            </DockPanel>
+                    <!-- 文件名与大小那两行由下面的 FilePreviewControl 自己画（窄栏里也有），这里只补一句它在哪 -->
+                    <TextBlock VerticalAlignment="Center"
+                               FontSize="11.5"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="{Binding DirectoryPath}" />
+                </DockPanel>
 
-            <controls:FilePreviewControl Grid.Row="1" DataContext="{Binding}" />
-        </Grid>
-    </Border>
+                <controls:FilePreviewControl Grid.Row="1" DataContext="{Binding}" />
+            </Grid>
+        </Border>
+
+        <!-- 左下角圆角缩放手柄 -->
+        <Path Width="20"
+              Height="20"
+              HorizontalAlignment="Left"
+              VerticalAlignment="Bottom"
+              IsHitTestVisible="False"
+              Data="M 4.7,8.1 A 12,12 0 0 0 11.9,15.3"
+              Stroke="{DynamicResource TextSecondaryBrush}"
+              StrokeThickness="1.8"
+              StrokeStartLineCap="Round"
+              StrokeEndLineCap="Round">
+            <Path.Style>
+                <Style TargetType="Path">
+                    <Setter Property="Opacity" Value="0.32" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsMouseOver, ElementName=BottomLeftResizeGrip}" Value="True">
+                            <Setter Property="Opacity" Value="0.9" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Path.Style>
+        </Path>
+        <Border x:Name="BottomLeftResizeGrip"
+                Width="18"
+                Height="18"
+                Margin="-5,0,0,-5"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Background="Transparent"
+                Cursor="SizeNESW"
+                ToolTip="拖动左下角调整大小"
+                MouseLeftButtonDown="OnBottomLeftResizeDown"
+                MouseMove="OnResizeMouseMove"
+                MouseLeftButtonUp="OnResizeMouseUp"
+                LostMouseCapture="OnResizeLostMouseCapture" />
+
+        <!-- 右下角圆角缩放手柄 -->
+        <Path Width="20"
+              Height="20"
+              HorizontalAlignment="Right"
+              VerticalAlignment="Bottom"
+              IsHitTestVisible="False"
+              Data="M 15.3,8.1 A 12,12 0 0 1 8.1,15.3"
+              Stroke="{DynamicResource TextSecondaryBrush}"
+              StrokeThickness="1.8"
+              StrokeStartLineCap="Round"
+              StrokeEndLineCap="Round">
+            <Path.Style>
+                <Style TargetType="Path">
+                    <Setter Property="Opacity" Value="0.32" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsMouseOver, ElementName=BottomRightResizeGrip}" Value="True">
+                            <Setter Property="Opacity" Value="0.9" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Path.Style>
+        </Path>
+        <Border x:Name="BottomRightResizeGrip"
+                Width="18"
+                Height="18"
+                Margin="0,0,-5,-5"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Background="Transparent"
+                Cursor="SizeNWSE"
+                ToolTip="拖动右下角调整大小"
+                MouseLeftButtonDown="OnBottomRightResizeDown"
+                MouseMove="OnResizeMouseMove"
+                MouseLeftButtonUp="OnResizeMouseUp"
+                LostMouseCapture="OnResizeLostMouseCapture" />
+    </Grid>
 </Window>

@@ -20,6 +20,7 @@
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
                         <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                     </Trigger>
                     <!-- 路径失效：标红边框，需求 M3 校验项 -->
                     <DataTrigger Binding="{Binding IsValid}" Value="False">
@@ -144,6 +145,7 @@
             <ContextMenu MinWidth="184">
                 <MenuItem Header="打开文件夹" Command="{Binding OpenCommand}" />
                 <MenuItem Header="预览内部文件" Command="{Binding PreviewCommand}" />
+                <MenuItem Header="加入暂存区" Command="{Binding AddToShelfCommand}" />
                 <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" ToolTip="把这个目录的真实路径放进剪贴板" />
                 <MenuItem Header="计算总大小" Command="{Binding MeasureSizeCommand}"
                           ToolTip="整棵树称重（大目录会慢一些），算出来的数字留在卡片左下角那一行" />
@@ -201,6 +203,10 @@
                 </MenuItem>
 
                 <Separator />
+                <MenuItem Header="移到回收站…"
+                          ToolTip="把整个文件夹连同里面的东西放进回收站（之后还能还原），并把这条引用从 DeskMate 移除。会先让你确认。"
+                          Visibility="{Binding IsValid, Converter={StaticResource BoolToVis}}"
+                          Command="{Binding RecycleCommand}" />
                 <MenuItem Header="从 DeskMate 移除（不删除磁盘目录）" Command="{Binding RemoveCommand}" />
             </ContextMenu>
         </Border.ContextMenu>

@@ -4,6 +4,7 @@ using DeskMate.App.ViewModels;
 using DeskMate.Core.Interfaces;
 using DeskMate.Core.Models;
 using DeskMate.Core.Services;
+using DeskMate.Core.Services.Media;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -35,6 +36,7 @@ public sealed class LauncherTileCommandTests : IDisposable
             new FakeWindows(),
             _usage,
             new MediaSmtcWatcher(NullLogger<MediaSmtcWatcher>.Instance),
+            new NeteasePlaybackProbe(NullLogger<NeteasePlaybackProbe>.Instance),
             NullLogger<DockViewModel>.Instance);
 
         _launcher = new LauncherViewModel(
@@ -77,6 +79,17 @@ public sealed class LauncherTileCommandTests : IDisposable
     {
         var tile = await FirstTileAsync();
 
+        tile.OpenCommand.Execute(null);
+
+        Assert.Equal(tile.Path, Assert.Single(_launcherService.Launched));
+    }
+
+    [Fact]
+    public async Task OpenCommand_DoubleClick_LaunchesOnlyOnce()
+    {
+        var tile = await FirstTileAsync();
+
+        tile.OpenCommand.Execute(null);
         tile.OpenCommand.Execute(null);
 
         Assert.Equal(tile.Path, Assert.Single(_launcherService.Launched));
@@ -274,6 +287,13 @@ public sealed class LauncherTileCommandTests : IDisposable
 
         public AppWindowInfo? PickClickTarget(IReadOnlyList<AppWindowInfo> windows, nint foregroundHandle)
             => windows.Count == 0 ? null : windows[0];
+
+        public AppWindowInfo? PickRaiseTarget(IReadOnlyList<AppWindowInfo> windows, string? titleHint)
+            => windows.Count == 0 ? null : windows[0];
+
+        public Task<bool> SummonFromTrayAsync(string executablePath, string? displayName) => Task.FromResult(false);
+
+        public Task<int> HideBlankHelperWindowsAsync(string processName, nint exceptHandle) => Task.FromResult(0);
 
         public Task<bool> SwitchToAsync(string executablePath) => Task.FromResult(false);
 

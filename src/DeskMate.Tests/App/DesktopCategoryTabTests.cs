@@ -15,6 +15,7 @@ public class DesktopCategoryTabTests : IDisposable
     private readonly TempDirectory _temp = new();
     private readonly RecordingLauncher _launcher = new();
     private readonly FakeDesktopFileService _desktop = new();
+    private readonly FakeFileOperations _files = new();
     private readonly FolderService _folders;
     private readonly FolderManagerViewModel _viewModel;
 
@@ -22,7 +23,7 @@ public class DesktopCategoryTabTests : IDisposable
     {
         var config = new ConfigService(NullLogger<ConfigService>.Instance, _temp.File("config.json"));
         _folders = new FolderService(config, NullLogger<FolderService>.Instance);
-        _viewModel = new FolderManagerViewModel(_folders, _launcher, _desktop, new FakeFileOperations(), new FakeIconService(), config, NullLogger<FolderManagerViewModel>.Instance);
+        _viewModel = new FolderManagerViewModel(_folders, _launcher, _desktop, _files, new FakeIconService(), config, NullLogger<FolderManagerViewModel>.Instance);
     }
 
     [Fact]
@@ -34,13 +35,109 @@ public class DesktopCategoryTabTests : IDisposable
         await _viewModel.LoadAsync();
 
         Assert.Equal(
-            ["all", "fav", "desktop:image", "desktop:document", "desktop:archive", "desktop:other", "none"],
-            _viewModel.Tabs.Select(tab => tab.Id).Take(7));
+            ["all", "fav", "thispc", "desktop:image", "desktop:document", "desktop:archive", "desktop:other", "none"],
+            _viewModel.Tabs.Select(tab => tab.Id).Take(8));
 
         // 数量直接写在标签上，0 个也保留位置，桌面一变空标签就不会突然少一个。
         // 分组也一样带数量（和桌面分类同一套写法），空组一眼就能看出来。
-        Assert.Equal(["全部 0", "★ 收藏 0", "图片 1", "文档 2", "压缩包 0"], _viewModel.Tabs.Select(tab => tab.Name).Take(5));
+        Assert.Equal(["全部 0", "★ 收藏 0", "此电脑", "图片 1", "文档 2"], _viewModel.Tabs.Select(tab => tab.Name).Take(5));
         Assert.Equal("课程资料 0", _viewModel.Tabs.Last().Name);
+    }
+
+    [Fact]
+    public async Task ThisPcListsPlacesAndEnteringOneBrowsesThatDirectory()
+    {
+        await _viewModel.LoadAsync();
+        _viewModel.SelectTabCommand.Execute(Tab("thispc"));
+
+        Assert.True(_viewModel.IsThisPcView);
+        Assert.False(_viewModel.IsFolderView);
+
+        // 本机至少有一块可读的盘，桌面这类系统文件夹存在就列出来。
+        Assert.NotEmpty(_viewModel.Places);
+        Assert.Contains(_viewModel.Places, place => place.Name == "桌面");
+
+        var dir = _temp.File("随便一层");
+        Directory.CreateDirectory(dir);
+        _viewModel.OpenPlace(new PlaceEntry("随便一层", dir, dir, "\uE8B7"));
+
+        Assert.True(_viewModel.IsBrowsing);
+        Assert.Equal(dir, _viewModel.BrowsePath);
+
+        // 退出浏览要回到「此电脑」这一页，而不是掉回文件夹卡片网格。
+        _viewModel.ClosePreview();
+        Assert.True(_viewModel.IsThisPcView);
+        Assert.NotEmpty(_viewModel.Places);
+    }
+
+    [Fact]
+    public async Task RefreshAllRepositionsTheBrowsedLayerInsteadOfDoingNothing()
+    {
+        var dir = _temp.File("作业");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "旧文件.txt"), "1");
+        await _folders.AddAsync(dir);
+        await _viewModel.LoadAsync();
+        _viewModel.PreviewCard(_viewModel.Cards.Single());
+
+        // 别的程序往这一层放了个文件，用户点「刷新」就该看到它 —— 这正是之前点了没反应的那条路。
+        File.WriteAllText(Path.Combine(dir, "新文件.txt"), "2");
+        await _viewModel.RefreshAllAsync();
+
+        Assert.Contains(_viewModel.PreviewItems, entry => entry.Name == "新文件.txt");
+    }
+
+    [Fact]
+    public async Task PermanentlyDeletingAFolderCardRemovesTheDirectoryAndItsReference()
+    {
+        var dir = _temp.File("要抹掉的");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "里面.txt"), "x");
+        await _folders.AddAsync(dir);
+        await _viewModel.LoadAsync();
+
+        await _viewModel.DeleteEntryPermanentlyAsync(new EntryTarget(dir, "要抹掉的", true));
+
+        // 盘上真删了，配置里的引用也跟着撤掉，不能留一张点开就报错的卡。
+        Assert.False(Directory.Exists(dir));
+        Assert.Empty(_folders.GetAll());
+        Assert.Empty(_viewModel.Cards);
+    }
+
+    [Fact]
+    public async Task RecyclingAFolderCardMovesItToTheRecycleBinAndDropsItsReference()
+    {
+        var dir = _temp.File("要回收的");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "里面.txt"), "x");
+        await _folders.AddAsync(dir);
+        await _viewModel.LoadAsync();
+
+        await _viewModel.RecycleEntryAsync(new EntryTarget(dir, "要回收的", true));
+
+        // 整个文件夹进回收站，同时 DeskMate 里那条引用也撤掉。
+        Assert.Equal(dir, Assert.Single(_files.Recycled));
+        Assert.False(Directory.Exists(dir));
+        Assert.Empty(_folders.GetAll());
+        Assert.Empty(_viewModel.Cards);
+    }
+
+    [Fact]
+    public async Task PermanentlyDeletingTheBrowsedFolderExitsTheBrowsingView()
+    {
+        var parent = _temp.File("外层");
+        var sub = Path.Combine(parent, "里层");
+        Directory.CreateDirectory(sub);
+        await _folders.AddAsync(parent);
+        await _viewModel.LoadAsync();
+        _viewModel.PreviewCard(_viewModel.Cards.Single());
+        _viewModel.EnterFolder(_viewModel.PreviewItems.Single(entry => entry.Path == sub));
+        Assert.True(_viewModel.IsBrowsing);
+
+        await _viewModel.DeleteEntryPermanentlyAsync(new EntryTarget(sub, "里层", true));
+
+        Assert.False(Directory.Exists(sub));
+        Assert.False(_viewModel.IsBrowsing);
     }
 
     [Fact]

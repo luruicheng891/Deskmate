@@ -1,4 +1,9 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -60,6 +65,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>提示文本。</summary>
     public event EventHandler<NoticeEventArgs>? UserNotice;
 
+    /// <summary>配置真正落盘后触发（供窗口在防抖结束后再显示「已自动保存」）。</summary>
+    public event EventHandler? ConfigSaved;
+
     [ObservableProperty]
     private bool _isGeneralPage = true;
 
@@ -71,6 +79,25 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _autoStartEnabled;
+
+    /// <summary>桌面音乐小组件开关。</summary>
+    [ObservableProperty]
+    private bool _mediaWidgetEnabled;
+
+    [ObservableProperty]
+    private bool _stickyNoteEnabled;
+
+    [ObservableProperty]
+    private bool _systemMonitorEnabled;
+
+    [ObservableProperty]
+    private string _aiApiBaseUrl = "https://api.deepseek.com/v1";
+
+    [ObservableProperty]
+    private string _aiApiKey = string.Empty;
+
+    [ObservableProperty]
+    private string _aiModel = "deepseek-chat";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HotkeyDisplay))]
@@ -85,6 +112,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     private string _folderHotkeyText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PinWindowHotkeyDisplay))]
+    private string _pinWindowHotkeyText = "Alt+T";
+
+    [ObservableProperty]
     private bool _isCapturingSearch;
 
     [ObservableProperty]
@@ -92,6 +123,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isCapturingFolder;
+
+    [ObservableProperty]
+    private bool _isCapturingPin;
 
     /// <summary>正在捕获哪一个入口的快捷键，空串表示没在捕获。</summary>
     private string _capturingSlot = string.Empty;
@@ -105,6 +139,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>文件夹面板快捷键槽位。</summary>
     public const string FolderSlot = "folder";
 
+    public const string PinSlot = "pin";
+
     /// <summary>是否正在捕获（窗口据此吞掉按键）。</summary>
     public bool IsCapturingHotkey => _capturingSlot.Length > 0;
 
@@ -116,6 +152,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     /// <summary>文件夹面板快捷键的框内文本。</summary>
     public string FolderHotkeyDisplay => UnboundText(FolderHotkeyText);
+
+    public string PinWindowHotkeyDisplay => UnboundText(PinWindowHotkeyText);
 
     private static string UnboundText(string value)
         => string.IsNullOrWhiteSpace(value) ? "未绑定 · 点一下再按下组合键" : value;
@@ -139,14 +177,21 @@ public sealed partial class SettingsViewModel : ObservableObject
     private bool _autoHideDock;
 
     [ObservableProperty]
+    private string _dockMiddleClickAction = "new_instance";
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LaunchpadFolderDisplay))]
     private string _launchpadFolder = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDockFlushInteractive))]
     private bool _desktopLayerMode;
 
     [ObservableProperty]
     private bool _dockFlushToEdge;
+
+    /// <summary>「贴桌面层」模式下 Dock 必须让出任务栏区域，此时贴边开关不可用。</summary>
+    public bool IsDockFlushInteractive => !DesktopLayerMode;
 
     /// <summary>遮住任务栏左边那一坨（开始按钮与应用图标）。</summary>
     [ObservableProperty]
@@ -158,7 +203,11 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     /// <summary>用自建任务栏顶替系统任务栏（与遮罩互斥）。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTaskbarCoverInteractive))]
     private bool _taskbarBarEnabled;
+
+    /// <summary>开启自建任务栏时遮罩互斥失效，界面置灰提示。</summary>
+    public bool IsTaskbarCoverInteractive => !TaskbarBarEnabled;
 
     /// <summary>「保留托盘」模式：把原生任务栏裁到只剩右侧托盘区（与自建任务栏开关配合）。</summary>
     [ObservableProperty]
@@ -189,12 +238,20 @@ public sealed partial class SettingsViewModel : ObservableObject
             HotkeyText = current.Hotkey;
             LauncherHotkeyText = current.LauncherHotkey;
             FolderHotkeyText = current.FolderHotkey;
+            PinWindowHotkeyText = current.PinWindowHotkey;
             ThemeOption = current.Theme;
             DockPosition = current.DockPosition;
             DockIconSize = current.DockIconSize;
             DockOpacityPercent = (int)Math.Round(current.DockOpacity * 100);
             BlurEnabled = current.BlurEnabled;
             AutoHideDock = current.AutoHideDock;
+            DockMiddleClickAction = current.DockMiddleClickAction;
+            MediaWidgetEnabled = current.MediaWidgetEnabled;
+            StickyNoteEnabled = current.StickyNoteEnabled;
+            SystemMonitorEnabled = current.SystemMonitorEnabled;
+            AiApiBaseUrl = current.AiApiBaseUrl;
+            AiApiKey = current.AiApiKey;
+            AiModel = current.AiModel;
             DesktopLayerMode = current.DesktopLayerMode;
             DockFlushToEdge = current.DockFlushToEdge;
             TaskbarCoverEnabled = current.TaskbarCoverEnabled;
@@ -228,6 +285,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         IsCapturingSearch = slot == SearchSlot;
         IsCapturingLauncher = slot == LauncherSlot;
         IsCapturingFolder = slot == FolderSlot;
+        IsCapturingPin = slot == PinSlot;
     }
 
     /// <summary>结束捕获。</summary>
@@ -237,6 +295,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         IsCapturingSearch = false;
         IsCapturingLauncher = false;
         IsCapturingFolder = false;
+        IsCapturingPin = false;
     }
 
     /// <summary>捕获到一组按键后写进正在捕获的那个框；真正的注册由 AppShell 完成。</summary>
@@ -256,6 +315,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             case FolderSlot:
                 FolderHotkeyText = hotkey;
                 break;
+            case PinSlot:
+                PinWindowHotkeyText = hotkey;
+                break;
         }
     }
 
@@ -274,6 +336,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             case FolderSlot:
                 FolderHotkeyText = string.Empty;
                 break;
+            case PinSlot:
+                PinWindowHotkeyText = string.Empty;
+                break;
         }
 
         OnNotice($"{SlotTitle(slot)} 的快捷键已清除，仍可从 Dock 或托盘菜单进入", ToastKind.Info);
@@ -284,6 +349,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         SearchSlot => "搜索",
         LauncherSlot => "启动台",
         FolderSlot => "文件夹面板",
+        PinSlot => "当前窗口置顶",
         _ => "该入口",
     };
 
@@ -397,15 +463,71 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    /// <summary>导出当前配置到用户选择的路径。</summary>
+    /// <summary>当前应用版本字符串（从程序集元数据读取，避免多处硬编码）。</summary>
+    public string AppVersionDisplay
+    {
+        get
+        {
+            var ver = Assembly.GetEntryAssembly()?.GetName().Version
+                      ?? Assembly.GetExecutingAssembly().GetName().Version;
+            return ver is null ? "v1.0.0" : $"v{ver.Major}.{ver.Minor}.{ver.Build}";
+        }
+    }
+
+    /// <summary>项目主页地址。</summary>
+    public const string ProjectUrl = "https://github.com/luruicheng891/Deskmate";
+
+    /// <summary>问题反馈地址。</summary>
+    public const string IssuesUrl = "https://github.com/luruicheng891/Deskmate/issues";
+
+    /// <summary>在默认浏览器中打开项目主页。</summary>
+    [RelayCommand]
+    public void OpenProjectPage() => OpenExternalUrl(ProjectUrl);
+
+    /// <summary>在默认浏览器中打开问题反馈页。</summary>
+    [RelayCommand]
+    public void OpenIssuesPage() => OpenExternalUrl(IssuesUrl);
+
+    private void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "打开外部链接失败 {Url}", url);
+            OnNotice($"打不开链接：{ex.Message}");
+        }
+    }
+
+    /// <summary>导出当前配置到用户选择的路径（自动剔除 AI API Key，防止敏感凭据外泄）。</summary>
     public async Task ExportToAsync(string targetPath)
     {
         try
         {
             // 先把可能还在防抖中的滑条值落盘，导出的才是界面上的最新状态。
             await FlushAsync();
-            File.Copy(ConfigPath, targetPath, overwrite: true);
-            OnNotice($"配置已导出到：{targetPath}", ToastKind.Success);
+
+            var raw = await File.ReadAllTextAsync(ConfigPath, Encoding.UTF8);
+            var hadKey = !string.IsNullOrWhiteSpace(_config.Current.AiApiKey);
+            var output = raw;
+            if (JsonNode.Parse(raw) is JsonObject obj && obj.ContainsKey("aiApiKey"))
+            {
+                obj["aiApiKey"] = string.Empty;
+                output = obj.ToJsonString(new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                });
+            }
+
+            await File.WriteAllTextAsync(targetPath, output, Encoding.UTF8);
+            OnNotice(
+                hadKey
+                    ? $"配置已导出到：{targetPath}（已自动剔除 AI API Key）"
+                    : $"配置已导出到：{targetPath}",
+                ToastKind.Success);
         }
         catch (Exception ex)
         {
@@ -482,6 +604,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             _autoStart.SetEnabled(value);
             _config.Current.AutoStart = value;
+            SaveNow();
         }
         catch (Exception ex)
         {
@@ -495,6 +618,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnLauncherHotkeyTextChanged(string value) => Apply(() => _config.Current.LauncherHotkey = value.Trim());
 
     partial void OnFolderHotkeyTextChanged(string value) => Apply(() => _config.Current.FolderHotkey = value.Trim());
+
+    partial void OnPinWindowHotkeyTextChanged(string value) => Apply(() => _config.Current.PinWindowHotkey = value.Trim());
 
     partial void OnThemeOptionChanged(string value) => Apply(() => _config.Current.Theme = value);
 
@@ -525,6 +650,77 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnBlurEnabledChanged(bool value) => Apply(() => _config.Current.BlurEnabled = value);
 
     partial void OnAutoHideDockChanged(bool value) => Apply(() => _config.Current.AutoHideDock = value);
+
+    partial void OnDockMiddleClickActionChanged(string value) => Apply(() => _config.Current.DockMiddleClickAction = value);
+
+    [RelayCommand]
+    private void SetDockMiddleClickAction(string action) => DockMiddleClickAction = action;
+
+    partial void OnMediaWidgetEnabledChanged(bool value) => Apply(() => _config.Current.MediaWidgetEnabled = value);
+
+    partial void OnStickyNoteEnabledChanged(bool value) => Apply(() => _config.Current.StickyNoteEnabled = value);
+
+    partial void OnSystemMonitorEnabledChanged(bool value) => Apply(() => _config.Current.SystemMonitorEnabled = value);
+
+    partial void OnAiApiBaseUrlChanged(string value)
+    {
+        if (_loading)
+        {
+            return;
+        }
+
+        _config.Current.AiApiBaseUrl = value ?? string.Empty;
+        SaveDebounced();
+    }
+
+    partial void OnAiApiKeyChanged(string value)
+    {
+        if (_loading)
+        {
+            return;
+        }
+
+        _config.Current.AiApiKey = value ?? string.Empty;
+        SaveDebounced();
+    }
+
+    partial void OnAiModelChanged(string value)
+    {
+        if (_loading)
+        {
+            return;
+        }
+
+        _config.Current.AiModel = value ?? string.Empty;
+        SaveDebounced();
+    }
+
+    [RelayCommand]
+    private void ApplyAiPreset(string preset)
+    {
+        switch (preset)
+        {
+            case "openai":
+                AiApiBaseUrl = "https://api.openai.com/v1";
+                AiModel = "gpt-4o-mini";
+                break;
+            case "siliconflow":
+                AiApiBaseUrl = "https://api.siliconflow.cn/v1";
+                AiModel = "Qwen/Qwen2.5-7B-Instruct";
+                break;
+            case "ollama":
+                AiApiBaseUrl = "http://localhost:11434/v1";
+                AiModel = "qwen2.5:7b";
+                break;
+            default:
+                AiApiBaseUrl = "https://api.deepseek.com/v1";
+                AiModel = "deepseek-chat";
+                break;
+        }
+
+        SaveNow();
+        OnNotice($"已切换 AI 预设：{AiModel}", ToastKind.Info);
+    }
 
     partial void OnDesktopLayerModeChanged(bool value) => Apply(() => _config.Current.DesktopLayerMode = value);
 
@@ -595,6 +791,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         try
         {
             await _config.SaveAsync();
+            ConfigSaved?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {
@@ -609,12 +806,32 @@ public sealed partial class SettingsViewModel : ObservableObject
         target.Hotkey = source.Hotkey;
         target.LauncherHotkey = source.LauncherHotkey;
         target.FolderHotkey = source.FolderHotkey;
+        target.PinWindowHotkey = source.PinWindowHotkey;
         target.Theme = source.Theme;
         target.DockPosition = source.DockPosition;
         target.DockIconSize = source.DockIconSize;
         target.DockOpacity = source.DockOpacity;
         target.BlurEnabled = source.BlurEnabled;
         target.AutoHideDock = source.AutoHideDock;
+        target.DockMiddleClickAction = source.DockMiddleClickAction;
+        target.MediaWidgetEnabled = source.MediaWidgetEnabled;
+        target.StickyNoteEnabled = source.StickyNoteEnabled;
+        target.StickyNotePinned = source.StickyNotePinned;
+        target.StickyNoteLeft = source.StickyNoteLeft;
+        target.StickyNoteTop = source.StickyNoteTop;
+        target.StickyNoteText = source.StickyNoteText;
+        target.StickyNotes = source.StickyNotes;
+        target.AiApiBaseUrl = source.AiApiBaseUrl;
+        target.AiApiKey = source.AiApiKey;
+        target.AiModel = source.AiModel;
+        target.MediaWidgetPinned = source.MediaWidgetPinned;
+        target.MediaWidgetLocked = source.MediaWidgetLocked;
+        target.MediaWidgetLeft = source.MediaWidgetLeft;
+        target.MediaWidgetTop = source.MediaWidgetTop;
+        target.SystemMonitorEnabled = source.SystemMonitorEnabled;
+        target.SystemMonitorPinned = source.SystemMonitorPinned;
+        target.SystemMonitorLeft = source.SystemMonitorLeft;
+        target.SystemMonitorTop = source.SystemMonitorTop;
         target.DesktopLayerMode = source.DesktopLayerMode;
         target.DockFlushToEdge = source.DockFlushToEdge;
         target.TaskbarCoverEnabled = source.TaskbarCoverEnabled;
@@ -626,7 +843,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         target.HiddenApps = source.HiddenApps;
         target.DockItems = source.DockItems;
         target.Folders = source.Folders;
+        target.IgnoredDesktopFolders = source.IgnoredDesktopFolders;
         target.Groups = source.Groups;
+        target.Favorites = source.Favorites;
+        target.BrowseSortBy = source.BrowseSortBy;
+        target.BrowseSortDescending = source.BrowseSortDescending;
     }
 
     private void OnNotice(string message, ToastKind kind = ToastKind.Error)

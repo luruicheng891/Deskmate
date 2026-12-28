@@ -24,6 +24,9 @@ public static class ShellAssociation
     /// <summary>ASSOCSTR_EXECUTABLE：只要那个 exe 的路径。</summary>
     private const int AssocStrExecutable = 2;
 
+    /// <summary>ASSOCSTR_FRIENDLYAPPNAME：关联应用的友好名称（商店/UWP 应用不提供 exe 路径时仍有这一项）。</summary>
+    private const int AssocStrFriendlyAppName = 4;
+
     /// <summary>ASSOCSTR_DELEGATEEXEC：委托给别的处理程序时，那个处理程序的 exe。</summary>
     private const int AssocStrDelegateExec = 16;
 
@@ -59,6 +62,36 @@ public static class ShellAssociation
 
         // 「打开方式」面板不是能看这个文件的程序，落到它身上就等于没有关联。
         return resolved.Contains("OpenWith.exe", StringComparison.OrdinalIgnoreCase) ? null : resolved;
+    }
+
+    /// <summary>
+    /// 扩展名是否有真正的默认打开程序（同时兼容传统 exe 关联和 Win10/11 商店 UWP 应用如「照片」「媒体播放器」）。
+    /// 仅落到系统 <c>OpenWith.exe</c> 选应用面板时返回 false。
+    /// </summary>
+    public static bool HasAssociatedHandler(string extension)
+    {
+        if (string.IsNullOrWhiteSpace(extension))
+        {
+            return false;
+        }
+
+        if (!extension.StartsWith('.'))
+        {
+            extension = "." + extension;
+        }
+
+        var executable = Query(AssocStrExecutable, extension);
+        var command = executable is null ? Query(AssocStrDelegateExec, extension) ?? Query(AssocStrCommand, extension) : null;
+        var resolved = executable ?? FirstTokenOf(command);
+
+        if (!string.IsNullOrEmpty(resolved))
+        {
+            return !resolved.Contains("OpenWith.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // UWP / AppX（如 Windows 11 默认照片查看器）走 COM 激活，Executable/Command 返回 ERROR_NO_ASSOCIATION，
+        // 但 FriendlyAppName 会返回应用名；未注册扩展名在上面已经被 OpenWith.exe 挡掉。
+        return !string.IsNullOrWhiteSpace(Query(AssocStrFriendlyAppName, extension));
     }
 
     private static string? Query(int kind, string extension)

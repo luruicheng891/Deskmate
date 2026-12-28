@@ -50,6 +50,9 @@ public sealed partial class AppTileViewModel : ObservableObject
     [ObservableProperty]
     private BitmapSource? _icon;
 
+    [ObservableProperty]
+    private bool _isFocused;
+
     /// <summary>是否被用户隐藏（决定右键菜单显示「隐藏」还是「恢复显示」）。</summary>
     public bool IsHidden { get; init; }
 

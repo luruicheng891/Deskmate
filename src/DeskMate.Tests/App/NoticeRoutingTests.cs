@@ -452,6 +452,8 @@ public sealed class NoticeRoutingTests : IDisposable
         new NoWindows(),
         new EmptyUsage(),
         new MediaSmtcWatcher(NullLogger<MediaSmtcWatcher>.Instance),
+        new DeskMate.Core.Services.Media.NeteasePlaybackProbe(
+            NullLogger<DeskMate.Core.Services.Media.NeteasePlaybackProbe>.Instance),
         NullLogger<DockViewModel>.Instance);
 
     private static IEnumerable<AppTileViewModel> Tiles(LauncherViewModel launcher)
@@ -550,6 +552,13 @@ public sealed class NoticeRoutingTests : IDisposable
 
         public AppWindowInfo? PickClickTarget(IReadOnlyList<AppWindowInfo> windows, nint foregroundHandle)
             => windows.Count == 0 ? null : windows[0];
+
+        public AppWindowInfo? PickRaiseTarget(IReadOnlyList<AppWindowInfo> windows, string? titleHint)
+            => windows.Count == 0 ? null : windows[0];
+
+        public Task<bool> SummonFromTrayAsync(string executablePath, string? displayName) => Task.FromResult(false);
+
+        public Task<int> HideBlankHelperWindowsAsync(string processName, nint exceptHandle) => Task.FromResult(0);
 
         public Task<bool> SwitchToAsync(string executablePath) => Task.FromResult(false);
 

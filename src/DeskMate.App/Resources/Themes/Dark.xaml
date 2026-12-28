@@ -5,20 +5,21 @@
 
     <SolidColorBrush x:Key="AccentBrush" Color="#60A5FA" />
     <SolidColorBrush x:Key="AccentHoverBrush" Color="#3B82F6" />
-    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1E3A5F" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1A3254" />
 
-    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#10131A" />
-    <SolidColorBrush x:Key="SurfaceBrush" Color="#1B1F27" />
-    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#252B36" />
-    <SolidColorBrush x:Key="StrokeBrush" Color="#2E3542" />
-    <SolidColorBrush x:Key="DividerBrush" Color="#242A34" />
-    <SolidColorBrush x:Key="SelectionBrush" Color="#1E3A5F" />
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#0E1117" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#161B24" />
+    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#212836" />
+    <SolidColorBrush x:Key="StrokeBrush" Color="#2A3242" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#212733" />
+    <SolidColorBrush x:Key="SelectionBrush" Color="#1D365A" />
 
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F3F4F6" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#9AA4B2" />
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F1F5F9" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#94A3B8" />
     <SolidColorBrush x:Key="TextOnAccentBrush" Color="#0B1220" />
 
-    <SolidColorBrush x:Key="DockBackgroundBrush" Color="#E610131A" />
+    <SolidColorBrush x:Key="DockBackgroundBrush" Color="#E2121721" />
+    <SolidColorBrush x:Key="DockBorderBrush" Color="#26FFFFFF" />
     <SolidColorBrush x:Key="LauncherScrimBrush" Color="#CC000000" />
     <SolidColorBrush x:Key="InvalidBrush" Color="#F87171" />
     <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />

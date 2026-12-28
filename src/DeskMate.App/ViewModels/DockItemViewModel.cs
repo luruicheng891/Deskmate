@@ -5,6 +5,28 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace DeskMate.App.ViewModels;
 
+/// <summary>Dock 图标底部/侧边运行指示器的视觉状态。</summary>
+public enum DockIndicatorKind
+{
+    /// <summary>未运行。</summary>
+    None,
+
+    /// <summary>冷启动拉起中：进程/窗口尚未就绪，呼吸脉冲提示。</summary>
+    ColdStarting,
+
+    /// <summary>进程在跑但窗口全部缩回托盘：空心/弱化指示。</summary>
+    TrayHidden,
+
+    /// <summary>单个正常窗口运行中（后台或最小化）。</summary>
+    Open,
+
+    /// <summary>同时开了多个可见窗口。</summary>
+    MultiWindow,
+
+    /// <summary>当前正处于系统前台聚焦状态。</summary>
+    Foreground,
+}
+
 /// <summary>
 /// Dock 上一个图标的视图模型。命令都委托回 <see cref="DockViewModel"/>，
 /// 让「写配置」这件事只有一个出口。
@@ -25,6 +47,9 @@ public sealed partial class DockItemViewModel : ObservableObject
 
     /// <summary>音乐控件标记：Dock 上唯一一个不是「应用」的格子，点击/滚轮语义都不一样。</summary>
     public bool IsMusicWidget { get; init; }
+
+    /// <summary>目标是不是文件夹或文档文件（用于在 Dock 上显示名称角标以区分同类图标）。</summary>
+    public bool ShowNameBadge { get; init; }
 
     /// <summary>配置里的稳定 Id。</summary>
     public string Id { get; }
@@ -55,6 +80,8 @@ public sealed partial class DockItemViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CloseVisibility))]
     [NotifyPropertyChangedFor(nameof(KillVisibility))]
+    [NotifyPropertyChangedFor(nameof(IndicatorKind))]
+    [NotifyPropertyChangedFor(nameof(TooltipText))]
     private bool _isRunning;
 
     [ObservableProperty]
@@ -71,20 +98,83 @@ public sealed partial class DockItemViewModel : ObservableObject
     /// 点它等于重新拉起，不标出来用户只会认为「我明明开着，怎么又开一个」。
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IndicatorKind))]
     [NotifyPropertyChangedFor(nameof(TooltipText))]
     private bool _isHiddenInTray;
+
+    /// <summary>当前应用是否正拥有系统前台激活窗口。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IndicatorKind))]
+    [NotifyPropertyChangedFor(nameof(TooltipText))]
+    private bool _isForeground;
+
+    /// <summary>该应用当前可见且可切换的顶层窗口数。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IndicatorKind))]
+    [NotifyPropertyChangedFor(nameof(TooltipText))]
+    private int _windowCount;
+
+    /// <summary>用户刚点击启动、窗口尚在加载中的过渡态，用来驱动呼吸脉冲反馈。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IndicatorKind))]
+    [NotifyPropertyChangedFor(nameof(TooltipText))]
+    private bool _isColdStarting;
+
+    /// <summary>计算当前应呈现给用户的运行指示器形态。</summary>
+    public DockIndicatorKind IndicatorKind
+    {
+        get
+        {
+            if (IsMusicWidget)
+            {
+                return DockIndicatorKind.None;
+            }
+
+            if (IsColdStarting && WindowCount <= 0)
+            {
+                return DockIndicatorKind.ColdStarting;
+            }
+
+            if (!IsRunning)
+            {
+                return DockIndicatorKind.None;
+            }
+
+            if (IsForeground)
+            {
+                return DockIndicatorKind.Foreground;
+            }
+
+            if (IsHiddenInTray)
+            {
+                return DockIndicatorKind.TrayHidden;
+            }
+
+            return WindowCount >= 2
+                ? DockIndicatorKind.MultiWindow
+                : DockIndicatorKind.Open;
+        }
+    }
 
     /// <summary>失效标记的显示控制。</summary>
     public Visibility InvalidVisibility => IsValid ? Visibility.Collapsed : Visibility.Visible;
 
-    /// <summary>悬停文字：把「为什么点它会重新开一个」这种反直觉的行为说在前面。</summary>
+    /// <summary>悬停文字：把当前窗口、前台激活、多窗口与托盘缩回状态说清楚。</summary>
     public string TooltipText => IsMusicWidget
         ? MusicTooltip
         : !IsValid
             ? $"{DisplayName} · 目标已不存在，右键可重新选择目标"
-            : IsHiddenInTray
-                ? $"{DisplayName} · 正在运行，但窗口缩回了托盘 · 点图标会重新打开它"
-                : DisplayName;
+            : IsColdStarting && WindowCount <= 0
+                ? $"{DisplayName} · 正在启动中…"
+                : IsHiddenInTray
+                    ? $"{DisplayName} · 正在运行，但窗口缩回了托盘 · 点图标会重新打开它"
+                    : IsForeground
+                        ? WindowCount > 1
+                            ? $"{DisplayName} · 当前活动应用（{WindowCount} 个窗口）"
+                            : $"{DisplayName} · 当前活动应用"
+                        : WindowCount > 1
+                            ? $"{DisplayName} · 正在运行（{WindowCount} 个窗口）"
+                            : DisplayName;
 
     /// <summary>音乐控件的悬停文字：随曲目变化，由 <see cref="DockViewModel"/> 更新。</summary>
     [ObservableProperty]
@@ -174,4 +264,20 @@ public sealed partial class DockItemViewModel : ObservableObject
     /// <summary>右键：取消自定义图标，回到用目标自己的。</summary>
     [RelayCommand]
     public Task RestoreIconAsync() => _owner.RestoreIconAsync(Id);
+
+    /// <summary>右键：切换窗口置顶状态。</summary>
+    [RelayCommand]
+    public Task ToggleTopmostAsync() => _owner.ToggleTopmostAsync(Id);
+
+    /// <summary>右键：贴靠左半屏。</summary>
+    [RelayCommand]
+    public Task SnapLeftAsync() => _owner.SnapWindowAsync(Id, DeskMate.Interop.WindowSnapKind.LeftHalf);
+
+    /// <summary>右键：贴靠右半屏。</summary>
+    [RelayCommand]
+    public Task SnapRightAsync() => _owner.SnapWindowAsync(Id, DeskMate.Interop.WindowSnapKind.RightHalf);
+
+    /// <summary>右键：居中 72% 窗口。</summary>
+    [RelayCommand]
+    public Task SnapCenterAsync() => _owner.SnapWindowAsync(Id, DeskMate.Interop.WindowSnapKind.Center70);
 }

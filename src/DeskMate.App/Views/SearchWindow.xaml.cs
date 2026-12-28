@@ -98,16 +98,22 @@ public partial class SearchWindow : Window
 
         switch (e.Key)
         {
+            case Key.Tab:
+                _viewModel.CycleCategory();
+                e.Handled = true;
+                break;
             case Key.Escape:
                 Dismiss();
                 e.Handled = true;
                 break;
             case Key.Up:
                 _viewModel.MoveSelection(-1);
+                ScrollSelectedIntoView();
                 e.Handled = true;
                 break;
             case Key.Down:
                 _viewModel.MoveSelection(1);
+                ScrollSelectedIntoView();
                 e.Handled = true;
                 break;
             case Key.Enter:
@@ -141,12 +147,36 @@ public partial class SearchWindow : Window
         }
     }
 
+    private void OnClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Keyword = string.Empty;
+        InputBox.Focus();
+    }
+
     private void OnResultClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: SearchHitViewModel hit })
         {
             _viewModel.Choose(hit);
             e.Handled = true;
+        }
+    }
+
+    private void ScrollSelectedIntoView()
+    {
+        for (var i = 0; i < _viewModel.Results.Count; i++)
+        {
+            if (!_viewModel.Results[i].IsSelected)
+            {
+                continue;
+            }
+
+            if (ResultsHost.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement container)
+            {
+                container.BringIntoView();
+            }
+
+            break;
         }
     }
 

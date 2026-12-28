@@ -20,6 +20,7 @@ public sealed partial class LauncherViewModel : ObservableObject
     private const int DefaultColumns = 7;
     private const int FrequentTileCount = 28;
     private const int IconPixelSize = 64;
+    private const long LaunchDedupeWindowMs = 600;
 
     private readonly IAppScannerService _scanner;
     private readonly IIconService _icons;
@@ -37,6 +38,10 @@ public sealed partial class LauncherViewModel : ObservableObject
     // 已经解析过的图标（null 表示「试过，确实取不到」）。磁贴每轮过滤都重新生成，
     // 没有这张表的话每敲一个字整屏就退回字母占位，等异步加载追上为止是成片空白。
     private readonly Dictionary<string, BitmapSource?> _iconByPath = new(StringComparer.OrdinalIgnoreCase);
+
+    // 记录每个应用最近一次启动时间戳：启动台单击即启动，若用户习惯性双击同一磁贴，
+    // 600ms 内的第二次触发直接合并为一次，避免双击打开两个实例。
+    private readonly Dictionary<string, long> _lastLaunchTicks = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>构造启动台视图模型。</summary>
     public LauncherViewModel(
@@ -81,6 +86,12 @@ public sealed partial class LauncherViewModel : ObservableObject
 
     /// <summary>需要提示用户的失败信息。</summary>
     public event EventHandler<NoticeEventArgs>? UserNotice;
+
+    /// <summary>键盘焦点所在行变化时通知窗口滚动到视野内。</summary>
+    public event EventHandler<int>? FocusedRowChanged;
+
+    /// <summary>启动应用成功后通知窗口主动收起。</summary>
+    public event EventHandler? LaunchSucceeded;
 
     /// <summary>按行切分后的磁贴，外层用它做虚拟化。</summary>
     public ObservableCollection<AppRowViewModel> Rows { get; } = new();
@@ -344,7 +355,7 @@ public sealed partial class LauncherViewModel : ObservableObject
         return ApplyFilterInternalAsync();
     }
 
-    /// <summary>单击磁贴启动应用。</summary>
+    /// <summary>单击磁贴启动应用（600ms 内重复触发合并为一次，防止双击开两个）。</summary>
     [RelayCommand]
     public void OpenTile(AppTileViewModel? tile)
     {
@@ -353,13 +364,25 @@ public sealed partial class LauncherViewModel : ObservableObject
             return;
         }
 
+        var key = tile.Id.ToUpperInvariant();
+        var now = Environment.TickCount64;
+        if (_lastLaunchTicks.TryGetValue(key, out var lastTick)
+            && now - lastTick < LaunchDedupeWindowMs)
+        {
+            _logger.LogDebug("忽略双击重复启动：{Name}（距上次 {Elapsed}ms）", tile.Name, now - lastTick);
+            return;
+        }
+
         try
         {
+            _lastLaunchTicks[key] = now;
             _launcher.Launch(tile.Path);
-            _usage.Record(tile.Id.ToUpperInvariant());
+            _usage.Record(key);
+            LaunchSucceeded?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {
+            _lastLaunchTicks.Remove(key);
             _logger.LogError(ex, "启动应用失败 {Path}", tile.Path);
             OnNotice($"无法启动「{tile.Name}」：{ex.Message}");
         }
@@ -498,6 +521,58 @@ public sealed partial class LauncherViewModel : ObservableObject
         await LoadIconsAsync(tiles);
     }
 
+    private int _focusedTileIndex = -1;
+
+    /// <summary>方向键在应用网格间移动高亮焦点。</summary>
+    public void MoveFocus(int deltaRow, int deltaCol)
+    {
+        if (_visibleTiles.Count == 0)
+        {
+            return;
+        }
+
+        var columns = Math.Max(1, Columns);
+        var current = _focusedTileIndex < 0 ? 0 : _focusedTileIndex;
+        var next = current + deltaRow * columns + deltaCol;
+        if (next < 0)
+        {
+            next = 0;
+        }
+        else if (next >= _visibleTiles.Count)
+        {
+            next = _visibleTiles.Count - 1;
+        }
+
+        SetFocusedTileIndex(next);
+    }
+
+    /// <summary>回车启动当前键盘高亮的应用（若未高亮则启动第一个）。</summary>
+    public void OpenFocusedTile()
+    {
+        if (_visibleTiles.Count == 0)
+        {
+            return;
+        }
+
+        var idx = _focusedTileIndex >= 0 && _focusedTileIndex < _visibleTiles.Count ? _focusedTileIndex : 0;
+        OpenTile(_visibleTiles[idx]);
+    }
+
+    private void SetFocusedTileIndex(int index, bool notifyScroll = true)
+    {
+        _focusedTileIndex = index;
+        for (var i = 0; i < _visibleTiles.Count; i++)
+        {
+            _visibleTiles[i].IsFocused = i == _focusedTileIndex;
+        }
+
+        if (notifyScroll && index >= 0)
+        {
+            var rowIndex = index / Math.Max(1, Columns);
+            FocusedRowChanged?.Invoke(this, rowIndex);
+        }
+    }
+
     private void RebuildRows()
     {
         Rows.Clear();
@@ -507,6 +582,8 @@ public sealed partial class LauncherViewModel : ObservableObject
         {
             Rows.Add(new AppRowViewModel(_visibleTiles.GetRange(start, Math.Min(columns, _visibleTiles.Count - start))));
         }
+
+        SetFocusedTileIndex(_visibleTiles.Count > 0 ? 0 : -1, notifyScroll: false);
     }
 
     private AppTileViewModel CreateTile(AppInfo app, HashSet<string> hiddenIds)

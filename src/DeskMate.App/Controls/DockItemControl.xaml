@@ -10,6 +10,12 @@
           Dock 图标的动效全部由 Storyboard 完成（不引第三方动画库）。
           RenderTransformOrigin 取 0.5,1：底部停靠时图标向上生长，下边缘不动，
           看起来才像被「托」在桌面上。
+          <para>
+          放大倍率不写在触发器里：WPF 的 IsMouseOver 在「点了图标、启动的应用窗口抢走鼠标」之后
+          会停在 true 不再更新，于是按下时的 1.15 被 HoldEnd 冻在身上、悬停也再不响应
+          （用户报的「打开应用后图标变大，关掉也不缩回去」就是这么来的）。
+          现在由窗口按指针位置显式调用 SetHovered/SetPressed，缩放状态永远是可重算的。
+          </para>
         -->
         <Style x:Key="DockGlyphStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
@@ -17,11 +23,7 @@
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="RenderTransformOrigin" Value="0.5,1" />
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <ScaleTransform ScaleX="1" ScaleY="1" />
-                </Setter.Value>
-            </Setter>
+            <Setter Property="Focusable" Value="False" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -31,69 +33,26 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Trigger.EnterActions>
-                        <BeginStoryboard>
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
-                                                 To="1.35" Duration="0:0:0.18">
-                                    <DoubleAnimation.EasingFunction>
-                                        <BackEase EasingMode="EaseOut" Amplitude="0.45" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
-                                                 To="1.35" Duration="0:0:0.18">
-                                    <DoubleAnimation.EasingFunction>
-                                        <BackEase EasingMode="EaseOut" Amplitude="0.45" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </Trigger.EnterActions>
-                    <Trigger.ExitActions>
-                        <BeginStoryboard>
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
-                                                 To="1" Duration="0:0:0.16">
-                                    <DoubleAnimation.EasingFunction>
-                                        <CircleEase EasingMode="EaseOut" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
-                                                 To="1" Duration="0:0:0.16">
-                                    <DoubleAnimation.EasingFunction>
-                                        <CircleEase EasingMode="EaseOut" />
-                                    </DoubleAnimation.EasingFunction>
-                                </DoubleAnimation>
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </Trigger.ExitActions>
-                </Trigger>
-
-                <!-- 按下时轻微回缩，松手由 IsMouseOver 的 Exit/Enter 动画接管回弹。 -->
-                <Trigger Property="IsPressed" Value="True">
-                    <Trigger.EnterActions>
-                        <BeginStoryboard>
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
-                                                 To="1.15" Duration="0:0:0.08" />
-                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
-                                                 To="1.15" Duration="0:0:0.08" />
-                            </Storyboard>
-                        </BeginStoryboard>
-                    </Trigger.EnterActions>
-                </Trigger>
-            </Style.Triggers>
         </Style>
 
     </UserControl.Resources>
 
-    <StackPanel Orientation="Horizontal">
+    <StackPanel x:Name="RootPanel">
+        <StackPanel.Style>
+            <Style TargetType="StackPanel">
+                <Setter Property="Orientation" Value="Horizontal" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding DataContext.IsVertical, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                        <Setter Property="Orientation" Value="Vertical" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </StackPanel.Style>
 
         <!-- 运行区与固定区的分界。方向跟着 Dock 摆，横着贴边时是一条竖线。 -->
         <Border x:Name="Separator"
                 VerticalAlignment="Center"
+                HorizontalAlignment="Center"
                 Background="{DynamicResource StrokeBrush}"
                 Visibility="{Binding SeparatorVisibility}">
             <Border.Style>
@@ -112,92 +71,163 @@
             </Border.Style>
         </Border>
 
-        <Button x:Name="GlyphButton"
-                Style="{StaticResource DockGlyphStyle}"
-                Command="{Binding LaunchCommand}"
-                ToolTip="{Binding TooltipText}"
-                Width="{Binding IconSize}"
-                Height="{Binding IconSize}"
-                Focusable="False">
-            <Grid>
-                <!-- 正常图标 -->
-                <Image Source="{Binding Icon}"
-                       Stretch="Uniform"
-                       RenderOptions.BitmapScalingMode="HighQuality"
-                       Visibility="{Binding Icon, Converter={StaticResource NullToVis}, ConverterParameter=invert}" />
+        <Grid x:Name="IconSlot">
+            <Button x:Name="GlyphButton"
+                    Style="{StaticResource DockGlyphStyle}"
+                    Command="{Binding LaunchCommand}"
+                    ToolTip="{Binding TooltipText}"
+                    Width="{Binding IconSize}"
+                    Height="{Binding IconSize}"
+                    Margin="0,0,0,7"
+                    Focusable="False">
+                <Grid>
+                    <!-- 仅当前前台活动应用的柔和毛玻璃底卡片（无硬框线） -->
+                    <Border x:Name="ActiveTile"
+                            Margin="-3"
+                            CornerRadius="12"
+                            Background="{DynamicResource SurfaceHoverBrush}"
+                            BorderBrush="{DynamicResource StrokeBrush}"
+                            BorderThickness="0.6"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
 
-                <!-- 取不到图标时的字母占位块，避免出现一排空白 -->
-                <Ellipse Fill="{DynamicResource AccentSoftBrush}"
-                         Visibility="{Binding Icon, Converter={StaticResource NullToVis}}" />
-                <TextBlock Text="{Binding DisplayName, Converter={StaticResource FirstLetter}}"
-                           FontSize="16"
-                           FontWeight="SemiBold"
-                           Foreground="{DynamicResource AccentBrush}"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           Visibility="{Binding Icon, Converter={StaticResource NullToVis}}" />
+                    <!-- 图标本体层：独立承载未启动收敛(0.90)/已开饱满(1.0~1.02)状态过渡，不与悬停放大冲突 -->
+                    <Grid x:Name="IconGlyph"
+                          RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="IconStateScale" ScaleX="1" ScaleY="1" />
+                        </Grid.RenderTransform>
 
-                <!-- 运行指示：需求要求 4px 小圆点 -->
-                <Ellipse Width="4"
-                         Height="4"
-                         VerticalAlignment="Bottom"
-                         HorizontalAlignment="Center"
-                         Margin="0,0,0,-1"
-                         Fill="{DynamicResource SuccessBrush}"
-                         Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
+                        <!-- 正常图标 -->
+                        <Image Source="{Binding Icon}"
+                               Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Visibility="{Binding Icon, Converter={StaticResource NullToVis}, ConverterParameter=invert}" />
 
-                <!-- 目标已经不在了：右上角一个红点 + 悬停说明。少了它，用户看到的就是「图标正常，点了报错」。 -->
-                <Border Width="15"
-                        Height="15"
-                        CornerRadius="8"
-                        VerticalAlignment="Top"
-                        HorizontalAlignment="Right"
-                        Background="{DynamicResource InvalidBrush}"
-                        Visibility="{Binding InvalidVisibility}">
-                    <TextBlock Text="!"
-                               FontSize="10"
-                               FontWeight="Bold"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center"
-                               Foreground="{DynamicResource TextOnAccentBrush}" />
-                </Border>
-            </Grid>
+                        <!-- 取不到图标时的字母占位块，避免出现一排空白 -->
+                        <Ellipse Fill="{DynamicResource AccentSoftBrush}"
+                                 Visibility="{Binding Icon, Converter={StaticResource NullToVis}}" />
+                        <TextBlock Text="{Binding DisplayName, Converter={StaticResource FirstLetter}}"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding Icon, Converter={StaticResource NullToVis}}" />
 
-            <Button.ContextMenu>
-                <ContextMenu MinWidth="160">
-                    <MenuItem Header="打开" Command="{Binding LaunchCommand}" />
-                    <MenuItem Header="打开文件位置" Command="{Binding OpenLocationCommand}" />
-                    <!-- 只对当下真的开着窗口的图标出现；走 WM_CLOSE，程序要弹「保存吗」照样弹 -->
-                    <MenuItem Header="关闭窗口"
-                              ToolTip="关掉这个应用当前所有窗口（等于逐个点它们标题栏的 ×），不是退出进程"
-                              Command="{Binding CloseCommand}"
-                              Visibility="{Binding CloseVisibility}" />
-                    <!-- 关不掉或想立刻退出的场合用这个：不走「保存吗」，数据直接丢 -->
-                    <MenuItem Header="结束进程"
-                              ToolTip="强制结束这个应用的所有进程。不会弹「保存吗」，未保存的数据会直接丢失"
-                              Command="{Binding KillCommand}"
-                              Visibility="{Binding KillVisibility}" />
-                    <MenuItem Header="重新选择目标"
-                              ToolTip="软件被卸载或换了目录时用：只改 Dock 里这条引用，不动任何文件"
-                              Command="{Binding RelocateCommand}"
-                              Visibility="{Binding RemoveVisibility}" />
-                    <MenuItem Header="重命名"
-                              ToolTip="只改 Dock 上显示的名字，磁盘上的文件名不变"
-                              Command="{Binding RenameCommand}"
-                              Visibility="{Binding RemoveVisibility}" />
-                    <MenuItem Header="更改图标"
-                              ToolTip="挑一个 .ico / .exe / .dll 当图标；点下去启动的还是原来那个程序"
-                              Command="{Binding ChangeIconCommand}"
-                              Visibility="{Binding RemoveVisibility}" />
-                    <MenuItem Header="恢复自动图标"
-                              Command="{Binding RestoreIconCommand}"
-                              Visibility="{Binding IconRestoreVisibility}" />
-                    <MenuItem Header="固定到最前" Command="{Binding PinToFrontCommand}" Visibility="{Binding RemoveVisibility}" />
-                    <MenuItem Header="固定到 Dock" Command="{Binding PinToDockCommand}" Visibility="{Binding PinVisibility}" />
-                    <Separator />
-                    <MenuItem Header="从 Dock 移除" Command="{Binding RemoveCommand}" Visibility="{Binding RemoveVisibility}" />
-                </ContextMenu>
-            </Button.ContextMenu>
-        </Button>
+                        <!-- 固定文件夹与文档文件的名称角标：避免多个同类图标长得一样分不清 -->
+                        <Border VerticalAlignment="Bottom"
+                                HorizontalAlignment="Center"
+                                Margin="-4,0,-4,-2"
+                                Padding="4,1"
+                                CornerRadius="4"
+                                Background="{DynamicResource DockBackgroundBrush}"
+                                BorderBrush="{DynamicResource StrokeBrush}"
+                                BorderThickness="0.6"
+                                IsHitTestVisible="False"
+                                Visibility="{Binding ShowNameBadge, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{Binding DisplayName}"
+                                       FontSize="9.5"
+                                       FontWeight="SemiBold"
+                                       MaxWidth="52"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                        </Border>
+
+                        <!-- 目标已经不在了：右上角一个红点 + 悬停说明。少了它，用户看到的就是「图标正常，点了报错」。 -->
+                        <Border Width="15"
+                                Height="15"
+                                CornerRadius="8"
+                                VerticalAlignment="Top"
+                                HorizontalAlignment="Right"
+                                Background="{DynamicResource InvalidBrush}"
+                                Visibility="{Binding InvalidVisibility}">
+                            <TextBlock Text="!"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource TextOnAccentBrush}" />
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <Button.ContextMenu>
+                    <ContextMenu MinWidth="160">
+                        <!-- 顶部：图标管理与固定操作（远离底边光标，避免误点「从 Dock 移除」） -->
+                        <MenuItem Header="从 Dock 移除" Command="{Binding RemoveCommand}" Visibility="{Binding RemoveVisibility}" />
+                        <MenuItem Header="固定到 Dock" Command="{Binding PinToDockCommand}" Visibility="{Binding PinVisibility}" />
+                        <MenuItem Header="固定到最前" Command="{Binding PinToFrontCommand}" Visibility="{Binding RemoveVisibility}" />
+                        <MenuItem Header="更改图标"
+                                  ToolTip="挑一个 .ico / .exe / .dll 当图标；点下去启动的还是原来那个程序"
+                                  Command="{Binding ChangeIconCommand}"
+                                  Visibility="{Binding RemoveVisibility}" />
+                        <MenuItem Header="恢复自动图标"
+                                  Command="{Binding RestoreIconCommand}"
+                                  Visibility="{Binding IconRestoreVisibility}" />
+                        <MenuItem Header="重命名"
+                                  ToolTip="只改 Dock 上显示的名字，磁盘上的文件名不变"
+                                  Command="{Binding RenameCommand}"
+                                  Visibility="{Binding RemoveVisibility}" />
+                        <MenuItem Header="重新选择目标"
+                                  ToolTip="软件被卸载或换了目录时用：只改 Dock 里这条引用，不动任何文件"
+                                  Command="{Binding RelocateCommand}"
+                                  Visibility="{Binding RemoveVisibility}" />
+                        <Separator />
+                        <MenuItem Header="打开文件位置" Command="{Binding OpenLocationCommand}" />
+                        <MenuItem Header="窗口置顶与分屏"
+                                  Visibility="{Binding CloseVisibility}">
+                            <MenuItem Header="置顶 / 取消置顶" Command="{Binding ToggleTopmostCommand}" />
+                            <Separator />
+                            <MenuItem Header="贴靠左半屏" Command="{Binding SnapLeftCommand}" />
+                            <MenuItem Header="贴靠右半屏" Command="{Binding SnapRightCommand}" />
+                            <MenuItem Header="居中大屏 (72%)" Command="{Binding SnapCenterCommand}" />
+                        </MenuItem>
+                        <!-- 关不掉或想立刻退出的场合用这个：不走「保存吗」，数据直接丢 -->
+                        <MenuItem Header="结束进程"
+                                  ToolTip="强制结束这个应用的所有进程。不会弹「保存吗」，未保存的数据会直接丢失"
+                                  Command="{Binding KillCommand}"
+                                  Visibility="{Binding KillVisibility}" />
+                        <Separator />
+                        <MenuItem Header="打开" Command="{Binding LaunchCommand}" />
+                        <!-- 底部（最靠近 Dock 光标）：已运行应用下边第一个选项是「关闭应用」，走 WM_CLOSE -->
+                        <MenuItem Header="关闭应用"
+                                  ToolTip="关掉这个应用当前所有窗口（等于逐个点它们标题栏的 ×），程序要弹「保存吗」照样弹"
+                                  Command="{Binding CloseCommand}"
+                                  Visibility="{Binding CloseVisibility}" />
+                    </ContextMenu>
+                </Button.ContextMenu>
+            </Button>
+
+            <!-- 多状态运行指示器：落在图标外沿预留出来的 6px 区域内，避免同色系（如微信绿色）互相淹没 -->
+            <StackPanel x:Name="IndicatorHost"
+                        Orientation="Horizontal"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Height="6"
+                        IsHitTestVisible="False">
+                <Border x:Name="PrimaryPill"
+                        Width="0"
+                        Height="0"
+                        CornerRadius="2"
+                        BorderThickness="0.8"
+                        BorderBrush="{DynamicResource StrokeBrush}"
+                        Background="{DynamicResource AccentBrush}"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Opacity="0" />
+                <Border x:Name="SecondaryDot"
+                        Width="0"
+                        Height="0"
+                        CornerRadius="2"
+                        BorderThickness="0.8"
+                        BorderBrush="{DynamicResource StrokeBrush}"
+                        Background="{DynamicResource AccentBrush}"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Opacity="0"
+                        Visibility="Collapsed" />
+            </StackPanel>
+        </Grid>
     </StackPanel>
 </UserControl>

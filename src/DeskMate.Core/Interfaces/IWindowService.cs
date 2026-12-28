@@ -41,6 +41,37 @@ public interface IWindowService
     /// </summary>
     Task<bool> RestoreFromTrayAsync(string executablePath);
 
+    /// <summary>
+    /// 托盘图标唤回：微信 4 这类程序的主窗口在 Qt 层 hide 掉，从外面 ShowWindow 只会得到一块白框
+    /// （<see cref="RestoreFromTrayAsync"/> 捞不回），再启动一次又是第二个登录进程 —— 它允许多开。
+    /// 剩下唯一可靠的唤回方式就是用户自己的手势：点托盘图标。这里用 UIA 找到该应用的托盘图标并替用户点它，
+    /// 先单击、没等到窗口再双击，等到可见窗口出现（并抬到前台）才算成功。
+    /// <para>
+    /// <paramref name="displayName"/> 是 Dock 显示名（「微信」）：托盘气泡提示用的常是这种本地化名字，
+    /// 而版本信息里的产品名（Weixin）对不上它 —— 这是匹配的关键提示。
+    /// </para>
+    /// </summary>
+    Task<bool> SummonFromTrayAsync(string executablePath, string? displayName);
+
+    /// <summary>
+    /// 把该进程名下「标题长得像类名」的可见空白辅助窗收起来（SW_HIDE），<paramref name="exceptHandle"/> 那个不动。
+    /// <para>
+    /// 微信 4 在登录过渡 / 托盘唤回的流程里会把 WxTrayIconMessageWindow、KxExplorerMessageWindow
+    /// 这类空白窗留在桌面上久久不收，用户看到的就是「多出来的白框」；稳态下它们本该是隐藏的。
+    /// 标题判定很保守：纯 ASCII、无空格、带 Window/Wnd/Host/Message 字眼的才收，真界面几乎不长这样。
+    /// </para>
+    /// </summary>
+    /// <returns>实际收起的窗口数。</returns>
+    Task<int> HideBlankHelperWindowsAsync(string processName, nint exceptHandle);
+
+    /// <summary>
+    /// 决定「刚启动的应用」该把哪个窗口抬到前台：标题带 <paramref name="titleHint"/>
+    /// （产品名 / 显示名）的优先，其次跳过看着像内部宿主窗的（KxExplorerMessageWindow 这种：
+    /// 微信 4 起动时会先冒一个空白的辅助窗，按 Z 序第一个去抬，用户看到的就是一块白板）。
+    /// 没得挑就退回 Z 序第一个。纯函数，便于单测。
+    /// </summary>
+    AppWindowInfo? PickRaiseTarget(IReadOnlyList<AppWindowInfo> windows, string? titleHint);
+
     /// <summary>直接激活指定窗口，用于预览卡片被点击。</summary>
     bool Activate(AppWindowInfo window);
 
@@ -63,4 +94,10 @@ public interface IWindowService
     /// 返回成功结束的进程数。
     /// </summary>
     Task<int> KillAsync(string executablePath);
+
+    /// <summary>切换应用主窗口的置顶状态。</summary>
+    Task<bool> ToggleTopmostAsync(string executablePath) => Task.FromResult(false);
+
+    /// <summary>将应用主窗口贴靠到左半屏、右半屏或居中区域。</summary>
+    Task<bool> SnapAsync(string executablePath, DeskMate.Interop.WindowSnapKind kind) => Task.FromResult(false);
 }

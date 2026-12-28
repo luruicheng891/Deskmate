@@ -84,17 +84,31 @@ public sealed class DesktopFileService : IDesktopFileService, IDisposable
         return ordered;
     }
 
+    private readonly object _debounceGate = new();
+    private bool _disposed;
+
     /// <summary>释放监听器与定时器。</summary>
     public void Dispose()
     {
-        _debounce.Dispose();
-
         foreach (var watcher in _watchers)
         {
+            watcher.EnableRaisingEvents = false;
             watcher.Dispose();
         }
 
         _watchers.Clear();
+
+        lock (_debounceGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _debounce.Stop();
+            _debounce.Dispose();
+        }
     }
 
     private static IEnumerable<DesktopFile> ScanDirectory(string directory)
@@ -175,13 +189,29 @@ public sealed class DesktopFileService : IDesktopFileService, IDisposable
 
     private void ScheduleRefresh()
     {
-        // Timer 没有 Reset()，停一下再起就是同样的效果。
-        _debounce.Stop();
-        _debounce.Start();
+        lock (_debounceGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            // Timer 没有 Reset()，停一下再起就是同样的效果。
+            _debounce.Stop();
+            _debounce.Start();
+        }
     }
 
     private void OnDebounceElapsed(object? sender, ElapsedEventArgs e)
     {
+        lock (_debounceGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
         try
         {
             Refresh();

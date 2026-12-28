@@ -55,6 +55,10 @@ public sealed partial class FavoriteCardViewModel : ObservableObject, IFocusable
         }
     }
 
+    /// <summary>是否被选中。</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
     /// <summary>键盘焦点在这张收藏卡片上。</summary>
     [ObservableProperty]
     private bool _isFocused;
@@ -105,6 +109,10 @@ public sealed partial class FavoriteCardViewModel : ObservableObject, IFocusable
     /// <summary>右键「移到回收站」：窗口先二次确认；成功后这条收藏自动撤掉（不然留下一个点开就报错的引用）。</summary>
     [RelayCommand]
     public void Recycle() => _owner.RequestEntryRecycle(new EntryTarget(FullPath, Title, IsDirectory));
+
+    /// <summary>右键「永久删除」：不进回收站、不可恢复，窗口会先把后果说清楚再动手。</summary>
+    [RelayCommand]
+    public void DeletePermanently() => _owner.RequestEntryPermanentDelete(new EntryTarget(FullPath, Title, IsDirectory));
 
     /// <summary>右键「计算总大小」填进来那行副标题（目录要整棵树称重，不默认算）。</summary>
     [RelayCommand]

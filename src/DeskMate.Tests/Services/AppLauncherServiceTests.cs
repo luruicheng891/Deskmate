@@ -40,6 +40,17 @@ public sealed class AppLauncherServiceTests : IDisposable
         Assert.False(_launcher.HasDefaultProgram(path));
     }
 
+    [Theory]
+    [InlineData("photo.jpg")]
+    [InlineData("picture.png")]
+    public void CommonImageFormats_AreRecognizedAsHavingDefaultProgram(string fileName)
+    {
+        var path = _temp.File(fileName);
+        File.WriteAllText(path, string.Empty);
+
+        Assert.True(_launcher.HasDefaultProgram(path));
+    }
+
     [Fact]
     public void Directory_IsOpenedByTheShellItself()
     {
@@ -65,6 +76,13 @@ public sealed class AppLauncherServiceTests : IDisposable
 
         public Core.Models.AppWindowInfo? PickClickTarget(IReadOnlyList<Core.Models.AppWindowInfo> windows, nint foregroundHandle)
             => null;
+
+        public Core.Models.AppWindowInfo? PickRaiseTarget(IReadOnlyList<Core.Models.AppWindowInfo> windows, string? titleHint)
+            => null;
+
+        public Task<bool> SummonFromTrayAsync(string executablePath, string? displayName) => Task.FromResult(false);
+
+        public Task<int> HideBlankHelperWindowsAsync(string processName, nint exceptHandle) => Task.FromResult(0);
 
         public Task<bool> SwitchToAsync(string executablePath) => Task.FromResult(false);
 

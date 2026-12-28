@@ -29,30 +29,25 @@
                     NoLeftClickDelay="True"
                     LeftClickCommand="{Binding ToggleDockCommand}">
         <tb:TaskbarIcon.ContextMenu>
-            <ContextMenu MinWidth="200">
+            <ContextMenu MinWidth="190">
+                <MenuItem Header="全局搜索"
+                          InputGestureText="{Binding SearchHotkeyText}"
+                          Command="{Binding ShowSearchCommand}" />
+                <MenuItem Header="启动台"
+                          Command="{Binding ShowLauncherCommand}" />
+                <MenuItem Header="文件夹管理"
+                          Command="{Binding ShowFolderManagerCommand}" />
+                <Separator />
                 <MenuItem Header="{Binding DockMenuHeader}"
                           Command="{Binding ToggleDockCommand}" />
+                <MenuItem Header="{Binding MediaWidgetMenuHeader}"
+                          Command="{Binding ToggleMediaWidgetCommand}" />
+                <MenuItem Header="{Binding SystemMonitorMenuHeader}"
+                          Command="{Binding ToggleSystemMonitorCommand}" />
+                <MenuItem Header="{Binding StickyNoteMenuHeader}"
+                          Command="{Binding ToggleStickyNoteCommand}" />
                 <Separator />
-                <!-- 搜索原本只有 Alt+Space 一个入口，被输入法或别的程序占走就彻底点不到，所以托盘必须有一条鼠标路径 -->
-                <MenuItem Header="打开搜索"
-                          Command="{Binding ShowSearchCommand}"
-                          InputGestureText="{Binding SearchHotkeyText}" />
-                <MenuItem Header="打开启动台" Command="{Binding ShowLauncherCommand}" />
-                <MenuItem Header="文件夹管理" Command="{Binding ShowFolderManagerCommand}" />
-                <MenuItem Header="重新扫描应用"
-                          ToolTip="刚装或刚卸的软件同步到启动台与搜索，不用重启 DeskMate"
-                          Command="{Binding RescanAppsCommand}" />
-                <Separator />
-                <MenuItem Header="开机自启"
-                          IsCheckable="True"
-                          IsChecked="{Binding IsAutoStartEnabled, Mode=OneWay}"
-                          Command="{Binding ToggleAutoStartCommand}" />
                 <MenuItem Header="打开设置" Command="{Binding ShowSettingsCommand}" />
-                <Separator />
-                <MenuItem Header="使用说明"
-                          ToolTip="重新打开首次启动那个窗口，三条上手提示都在里面"
-                          Command="{Binding ShowWelcomeCommand}" />
-                <MenuItem Header="关于 DeskMate" Command="{Binding ShowAboutCommand}" />
                 <MenuItem Header="退出" Command="{Binding ExitCommand}" />
             </ContextMenu>
         </tb:TaskbarIcon.ContextMenu>

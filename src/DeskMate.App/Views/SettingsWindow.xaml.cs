@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using DeskMate.App.ViewModels;
 using Microsoft.Win32;
 
@@ -13,7 +16,11 @@ namespace DeskMate.App.Views;
 public partial class SettingsWindow : Window
 {
     private readonly SettingsViewModel _viewModel;
+    private readonly DispatcherTimer _toastTimer;
     private bool _closingForReal;
+    private bool _suppressSavedToast;
+    private bool _syncingApiKey;
+    private bool _apiKeyVisible;
 
     /// <summary>构造设置窗口。</summary>
     public SettingsWindow(SettingsViewModel viewModel)
@@ -23,15 +30,41 @@ public partial class SettingsWindow : Window
         _viewModel = viewModel;
         DataContext = viewModel;
 
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            SavedToast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)));
+        };
+
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.ConfigSaved += OnConfigSaved;
         viewModel.ExportRequested += OnExportRequested;
         viewModel.ImportRequested += OnImportRequested;
         viewModel.PickLaunchpadFolderRequested += OnPickLaunchpadFolderRequested;
+
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var dark = Application.Current?.Resources.MergedDictionaries.FirstOrDefault()?.Source?.OriginalString
+                           .Contains("Dark.xaml", StringComparison.OrdinalIgnoreCase) == true;
+            DeskMate.Interop.WindowInterop.ApplyTitleBarTheme(hwnd, dark);
+        };
     }
 
     /// <summary>打开设置并同步界面值。</summary>
     public void ShowSettings()
     {
-        _viewModel.LoadFromConfig();
+        _suppressSavedToast = true;
+        try
+        {
+            _viewModel.LoadFromConfig();
+            SyncPasswordBoxFromViewModel();
+        }
+        finally
+        {
+            _suppressSavedToast = false;
+        }
 
         if (WindowState == WindowState.Minimized)
         {
@@ -67,10 +100,87 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _toastTimer.Stop();
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModel.ConfigSaved -= OnConfigSaved;
         _viewModel.ExportRequested -= OnExportRequested;
         _viewModel.ImportRequested -= OnImportRequested;
         _viewModel.PickLaunchpadFolderRequested -= OnPickLaunchpadFolderRequested;
         base.OnClosed(e);
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SettingsViewModel.AiApiKey))
+        {
+            SyncPasswordBoxFromViewModel();
+        }
+    }
+
+    private void OnConfigSaved(object? sender, EventArgs e)
+    {
+        if (_suppressSavedToast || !IsVisible)
+        {
+            return;
+        }
+
+        SavedToast.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(140)));
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void SyncPasswordBoxFromViewModel()
+    {
+        if (_syncingApiKey || AiApiKeyPasswordBox.Password == _viewModel.AiApiKey)
+        {
+            return;
+        }
+
+        _syncingApiKey = true;
+        try
+        {
+            AiApiKeyPasswordBox.Password = _viewModel.AiApiKey ?? string.Empty;
+        }
+        finally
+        {
+            _syncingApiKey = false;
+        }
+    }
+
+    private void OnAiApiKeyPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingApiKey)
+        {
+            return;
+        }
+
+        _syncingApiKey = true;
+        try
+        {
+            _viewModel.AiApiKey = AiApiKeyPasswordBox.Password;
+        }
+        finally
+        {
+            _syncingApiKey = false;
+        }
+    }
+
+    private void OnToggleApiKeyClick(object sender, RoutedEventArgs e)
+    {
+        _apiKeyVisible = !_apiKeyVisible;
+        if (_apiKeyVisible)
+        {
+            AiApiKeyPlainBox.Visibility = Visibility.Visible;
+            AiApiKeyPasswordBox.Visibility = Visibility.Collapsed;
+            ToggleApiKeyButton.Content = "\uED1A";
+        }
+        else
+        {
+            SyncPasswordBoxFromViewModel();
+            AiApiKeyPasswordBox.Visibility = Visibility.Visible;
+            AiApiKeyPlainBox.Visibility = Visibility.Collapsed;
+            ToggleApiKeyButton.Content = "\uE7B3";
+        }
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)

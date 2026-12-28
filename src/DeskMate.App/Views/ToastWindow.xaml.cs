@@ -184,8 +184,8 @@ public partial class ToastWindow : Window
             FadeOutAndHide();
         }
     }
-    /// <summary>提示上的动作按钮（「撤销」这类）。按钮自己吃掉鼠标事件，不会顺带把整条提示点掉两次。</summary>
-    private void OnActionClick(object sender, MouseButtonEventArgs e)
+    /// <summary>提示上的动作按钮（「撤销」这类）。Button.Click 会正常吞掉抬起事件，不会顺带把整条提示点掉两次。</summary>
+    private void OnActionClick(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
 

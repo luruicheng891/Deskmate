@@ -40,6 +40,10 @@ public sealed partial class DesktopFileItemViewModel : ObservableObject, IFocusa
     /// <summary>修改时间文本。日期到「天」就够，时分在窄卡片上会被裁掉。</summary>
     public string ModifiedText => FileText.Modified(_file.ModifiedAt);
 
+    /// <summary>是否被选中。</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
     /// <summary>键盘焦点在这条上。</summary>
     [ObservableProperty]
     private bool _isFocused;
@@ -108,4 +112,8 @@ public sealed partial class DesktopFileItemViewModel : ObservableObject, IFocusa
     /// <summary>右键「移到回收站」：窗口先二次确认，删除只进回收站。</summary>
     [RelayCommand]
     public void Recycle() => _owner.RequestEntryRecycle(new EntryTarget(Path, Name, false));
+
+    /// <summary>右键「永久删除」：不进回收站、不可恢复，窗口会先把后果说清楚再动手。</summary>
+    [RelayCommand]
+    public void DeletePermanently() => _owner.RequestEntryPermanentDelete(new EntryTarget(Path, Name, false));
 }

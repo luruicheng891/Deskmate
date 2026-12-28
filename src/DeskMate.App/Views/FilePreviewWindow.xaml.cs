@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using DeskMate.App.ViewModels;
+using DeskMate.Interop;
 
 namespace DeskMate.App.Views;
 
@@ -11,6 +13,20 @@ namespace DeskMate.App.Views;
 /// </summary>
 public partial class FilePreviewWindow : Window
 {
+    private enum ResizeCorner
+    {
+        None,
+        BottomLeft,
+        BottomRight,
+    }
+
+    private ResizeCorner _resizeCorner;
+    private WindowInterop.WinPoint _resizeStartCursor;
+    private DpiScale _resizeDpi;
+    private double _resizeStartRight;
+    private double _resizeStartWidth;
+    private double _resizeStartHeight;
+
     /// <summary>构造放大窗口。</summary>
     public FilePreviewWindow()
     {
@@ -112,6 +128,86 @@ public partial class FilePreviewWindow : Window
         Dismiss();
         HoldReleased?.Invoke();
     }
+
+    private void OnBottomLeftResizeDown(object sender, MouseButtonEventArgs e)
+        => BeginResize(sender as UIElement, ResizeCorner.BottomLeft, e);
+
+    private void OnBottomRightResizeDown(object sender, MouseButtonEventArgs e)
+        => BeginResize(sender as UIElement, ResizeCorner.BottomRight, e);
+
+    private void BeginResize(UIElement? handle, ResizeCorner corner, MouseButtonEventArgs e)
+    {
+        if (handle is null || e.ButtonState != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        if (!WindowInterop.TryGetCursorPhysicalPosition(out var cursor))
+        {
+            return;
+        }
+
+        _resizeCorner = corner;
+        _resizeStartCursor = cursor;
+        _resizeDpi = VisualTreeHelper.GetDpi(this);
+        _resizeStartWidth = ActualWidth > 0 ? ActualWidth : Width;
+        _resizeStartHeight = ActualHeight > 0 ? ActualHeight : Height;
+        _resizeStartRight = Left + _resizeStartWidth;
+
+        handle.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnResizeMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_resizeCorner == ResizeCorner.None || !WindowInterop.TryGetCursorPhysicalPosition(out var cursor))
+        {
+            return;
+        }
+
+        var dx = (cursor.X - _resizeStartCursor.X) / Math.Max(_resizeDpi.DpiScaleX, 0.01);
+        var dy = (cursor.Y - _resizeStartCursor.Y) / Math.Max(_resizeDpi.DpiScaleY, 0.01);
+        var maxWidth = Math.Max(MinWidth, SystemParameters.WorkArea.Width);
+        var maxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height);
+
+        var nextHeight = Math.Round(Math.Clamp(_resizeStartHeight + dy, MinHeight, maxHeight));
+        if (_resizeCorner == ResizeCorner.BottomRight)
+        {
+            Width = Math.Round(Math.Clamp(_resizeStartWidth + dx, MinWidth, maxWidth));
+            Height = nextHeight;
+        }
+        else if (_resizeCorner == ResizeCorner.BottomLeft)
+        {
+            var nextWidth = Math.Round(Math.Clamp(_resizeStartWidth - dx, MinWidth, maxWidth));
+            Left = Math.Round(_resizeStartRight - nextWidth);
+            Width = nextWidth;
+            Height = nextHeight;
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnResizeMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_resizeCorner == ResizeCorner.None)
+        {
+            return;
+        }
+
+        if (sender is UIElement handle && handle.IsMouseCaptured)
+        {
+            handle.ReleaseMouseCapture();
+        }
+        else
+        {
+            _resizeCorner = ResizeCorner.None;
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnResizeLostMouseCapture(object sender, MouseEventArgs e)
+        => _resizeCorner = ResizeCorner.None;
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {

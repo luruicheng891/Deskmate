@@ -1,6 +1,8 @@
 using System.Security;
 using System.Windows;
+using System.Windows.Interop;
 using DeskMate.Core.Interfaces;
+using DeskMate.Interop;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
 
@@ -20,6 +22,9 @@ public sealed class ThemeService
     private readonly IConfigService _config;
     private readonly ILogger<ThemeService> _logger;
     private string _appliedUri = string.Empty;
+
+    /// <summary>当前生效的是否为深色主题。</summary>
+    public bool IsDark { get; private set; }
 
     /// <summary>构造主题服务。</summary>
     public ThemeService(IConfigService config, ILogger<ThemeService> logger)
@@ -61,7 +66,32 @@ public sealed class ThemeService
         }
 
         _appliedUri = target.OriginalString;
+        IsDark = useDark;
+        ApplyTitleBars(useDark);
         _logger.LogInformation("主题已切换为 {Theme}", useDark ? "Dark" : "Light");
+    }
+
+    /// <summary>为所有带系统标题栏的窗口同步 Win11 沉浸式深/浅色标题栏与圆角。</summary>
+    public void ApplyTitleBars(bool dark)
+    {
+        if (Application.Current is null)
+        {
+            return;
+        }
+
+        foreach (Window window in Application.Current.Windows)
+        {
+            if (window.WindowStyle == WindowStyle.None)
+            {
+                continue;
+            }
+
+            var hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                WindowInterop.ApplyTitleBarTheme(hwnd, dark);
+            }
+        }
     }
 
     // 只读不改：系统主题状态由 Windows 维护，我们只是跟随。

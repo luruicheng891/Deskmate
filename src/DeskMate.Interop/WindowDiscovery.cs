@@ -113,6 +113,94 @@ public static class WindowDiscovery
     /// 那一句就能把整趟扫描按 <c>HungAppTimeout</c> 卡住。先按进程号筛掉绝大多数窗口，
     /// 我们就只对自己关心的那几个才付跨进程的代价。
     /// </summary>
+    /// <summary>
+    /// 已知的内部辅助窗口类名（纯消息宿主、渲染占位、托盘消息窗等）。
+    /// 注意不能对任意窗口类名套用关键词启发式，否则像 Qt6 顶层主窗口的类名
+    /// <c>Qt672QWindowIcon</c> 会因为包含 <c>Window</c> 而被误杀。
+    /// </summary>
+    private static readonly HashSet<string> KnownInternalClassNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WxTrayIconMessageWindowClass",
+        "QTrayIconMessageWindowClass",
+        "Intermediate D3D Window",
+    };
+
+    /// <summary>
+    /// 已知的内部辅助窗口标题（纯消息宿主、渲染占位、托盘消息窗等）。
+    /// 这些窗口即使意外可见，也不该被当作应用主界面切换或从托盘捞回。
+    /// </summary>
+    private static readonly HashSet<string> KnownInternalWindowNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WxTrayIconMessageWindow",
+        "WxTrayIconMessageWindowClass",
+        "QTrayIconMessageWindow",
+        "QTrayIconMessageWindowClass",
+        "KxExplorerMessageWindow",
+        "MMUIRenderSubWindow",
+        "MMUIRenderSubWindowHW",
+        "QtPowerDummyWindow",
+        "TabletDummyWindow",
+        "Intermediate D3D Window",
+    };
+
+    /// <summary>
+    /// 标题是不是「内部宿主窗」的模样：已知内部窗名，或者纯 ASCII、无空格、
+    /// 且带着 Window / Wnd / Host / Message / Dummy 这类字眼。
+    /// </summary>
+    public static bool IsInternalWindowTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+
+        var trimmed = title.Trim();
+        if (KnownInternalWindowNames.Contains(trimmed))
+        {
+            return true;
+        }
+
+        if (trimmed.Length < 3 || trimmed.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        if (!trimmed.All(char.IsAsciiLetterOrDigit) || !char.IsAsciiLetter(trimmed[0]))
+        {
+            return false;
+        }
+
+        return trimmed.Contains("Window", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Contains("Wnd", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Contains("Host", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Contains("Message", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Contains("Dummy", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>按窗口标题与类名判定是不是内部辅助/消息窗。</summary>
+    public static bool IsInternalWindow(string? title, string? className)
+    {
+        if (!string.IsNullOrWhiteSpace(className) && KnownInternalClassNames.Contains(className.Trim()))
+        {
+            return true;
+        }
+
+        return IsInternalWindowTitle(title);
+    }
+
+    /// <summary>窗口是不是内部辅助/消息窗（按窗口标题与类名判定）。</summary>
+    public static bool IsInternalHelperWindow(IntPtr hwnd, string? title = null, string? className = null)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var resolvedClass = className ?? ClassOf(hwnd);
+        var resolvedTitle = title ?? ReadTitle(hwnd);
+        return IsInternalWindow(resolvedTitle, resolvedClass);
+    }
+
     public static IReadOnlyList<WindowInfo> GetWindowsOfProcesses(IEnumerable<uint> processIds)
     {
         var ids = new HashSet<uint>(processIds);
@@ -128,12 +216,113 @@ public static class WindowDiscovery
             // GetClassNameW 同样是本地读，商店应用的框架窗要靠它认出来。
             GetWindowThreadProcessId(hwnd, out var rawProcessId);
             var owner = OwnerProcessId(hwnd, rawProcessId);
-            if (!ids.Contains(owner) || !IsSwitchable(hwnd))
+            if (!ids.Contains(owner) || !TryReadSwitchableWindow(hwnd, owner, out var info))
             {
                 return true;
             }
 
-            all.Add(new WindowInfo(hwnd, owner, ReadTitle(hwnd), ReadBounds(hwnd)));
+            all.Add(info);
+            return true;
+        }, IntPtr.Zero);
+
+        return all;
+    }
+
+    /// <summary>
+    /// 对给定进程号的兜底可见窗口枚举：当严格按任务栏规则（<see cref="TryReadSwitchableWindow"/>）
+    /// 一个窗口都找不到时调用，用于捞出微信 4 登录窗、无边框/带 Owner 弹窗等真实可见界面，
+    /// 同时避开透明穿透层、过小窗口和内部辅助消息窗。
+    /// </summary>
+    public static IReadOnlyList<WindowInfo> GetFallbackVisibleWindowsOfProcesses(IEnumerable<uint> processIds)
+    {
+        var ids = new HashSet<uint>(processIds);
+        var all = new List<WindowInfo>();
+        if (ids.Count == 0)
+        {
+            return all;
+        }
+
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var rawProcessId);
+            var owner = OwnerProcessId(hwnd, rawProcessId);
+            if (!ids.Contains(owner) || !WindowInterop.IsVisible(hwnd))
+            {
+                return true;
+            }
+
+            var style = WindowInterop.GetStyle(hwnd);
+            if ((style & WindowInterop.WS_CHILD) == WindowInterop.WS_CHILD)
+            {
+                return true;
+            }
+
+            var exStyle = WindowInterop.GetExtendedStyle(hwnd);
+            if ((exStyle & WindowInterop.WS_EX_TRANSPARENT) == WindowInterop.WS_EX_TRANSPARENT)
+            {
+                return true;
+            }
+
+            if (IsCloaked(hwnd))
+            {
+                return true;
+            }
+
+            var bounds = ReadBounds(hwnd);
+            if (!WindowActivator.IsMinimized(hwnd) && (bounds.Width < 180 || bounds.Height < 180))
+            {
+                return true;
+            }
+
+            var className = ClassOf(hwnd);
+            var title = ReadTitle(hwnd);
+            if (IsInternalHelperWindow(hwnd, title, className))
+            {
+                return true;
+            }
+
+            all.Add(new WindowInfo(hwnd, owner, title, bounds));
+            return true;
+        }, IntPtr.Zero);
+
+        return all;
+    }
+
+    /// <summary>
+    /// 取指定进程当前仍然可见的内部辅助窗（如 <c>WxTrayIconMessageWindow</c>），
+    /// 供调用方在切回主界面后顺手把它们收起。
+    /// </summary>
+    public static IReadOnlyList<WindowInfo> GetVisibleInternalWindowsOfProcesses(IEnumerable<uint> processIds)
+    {
+        var ids = new HashSet<uint>(processIds);
+        var all = new List<WindowInfo>();
+        if (ids.Count == 0)
+        {
+            return all;
+        }
+
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var rawProcessId);
+            var owner = OwnerProcessId(hwnd, rawProcessId);
+            if (!ids.Contains(owner) || !WindowInterop.IsVisible(hwnd))
+            {
+                return true;
+            }
+
+            var style = WindowInterop.GetStyle(hwnd);
+            if ((style & WindowInterop.WS_CHILD) == WindowInterop.WS_CHILD)
+            {
+                return true;
+            }
+
+            var className = ClassOf(hwnd);
+            var title = ReadTitle(hwnd);
+            if (IsInternalHelperWindow(hwnd, title, className))
+            {
+                all.Add(new WindowInfo(hwnd, owner, title, ReadBounds(hwnd)));
+            }
+
             return true;
         }, IntPtr.Zero);
 
@@ -151,20 +340,18 @@ public static class WindowDiscovery
         EnumWindows((hwnd, _) =>
         {
             // 同 GetWindowsOfProcesses：能靠本地读挡掉的一律挡在前面，标题那一句跨进程消息留到最后。
-            if (!IsSwitchable(hwnd))
+            if (!TryReadSwitchableWindow(hwnd, processIdOverride: null, out var info))
             {
                 return true;
             }
 
-            var windowProcessId = OwnerProcessId(hwnd, RawProcessId(hwnd));
-
-            if (!grouped.TryGetValue(windowProcessId, out var list))
+            if (!grouped.TryGetValue(info.ProcessId, out var list))
             {
                 list = new List<WindowInfo>();
-                grouped[windowProcessId] = list;
+                grouped[info.ProcessId] = list;
             }
 
-            ((List<WindowInfo>)list).Add(new WindowInfo(hwnd, windowProcessId, ReadTitle(hwnd), ReadBounds(hwnd)));
+            ((List<WindowInfo>)list).Add(info);
             return true;
         }, IntPtr.Zero);
 
@@ -185,7 +372,7 @@ public static class WindowDiscovery
     /// 给托盘应用兜底：微信 4 这类常驻后台的程序，进程一直在、可见窗口一个没有，
     /// 主窗口只是 hide() 掉了 —— 按普通切换找永远找不到，但可以从外面把它显示回来。
     /// <para>
-    /// 判据比 <see cref="IsSwitchable"/> 宽（不看可见性）也比它严（必须有标题栏、面积要够大）：
+    /// 判据比 <see cref="TryReadSwitchableWindow"/> 宽（不看可见性）也比它严（必须有标题栏、面积要够大）：
     /// 1×1 的常驻 widget、无标题的宿主窗一律不许进来 —— 那些 ShowWindow 出来只会是一块白框。
     /// </para>
     /// </summary>
@@ -245,14 +432,21 @@ public static class WindowDiscovery
         }
 
         var bounds = ReadBounds(hwnd);
-        return bounds.Width > 150 && bounds.Height > 150;
+        if (bounds.Width <= 150 || bounds.Height <= 150)
+        {
+            return false;
+        }
+
+        return !IsInternalHelperWindow(hwnd);
     }
 
     /// <summary>当前前台窗口。</summary>
     public static IntPtr GetForeground() => WindowInterop.GetForeground();
 
-    private static bool IsSwitchable(IntPtr hwnd)
+    private static bool TryReadSwitchableWindow(IntPtr hwnd, uint? processIdOverride, out WindowInfo info)
     {
+        info = default;
+
         if (!WindowInterop.IsVisible(hwnd))
         {
             return false;
@@ -261,7 +455,7 @@ public static class WindowDiscovery
         var style = WindowInterop.GetStyle(hwnd);
         var exStyle = WindowInterop.GetExtendedStyle(hwnd);
 
-        // 子窗口与所有者窗口（弹层、提示气泡）不算独立任务。
+        // 子窗口不算独立任务。
         if ((style & WindowInterop.WS_CHILD) == WindowInterop.WS_CHILD)
         {
             return false;
@@ -274,7 +468,9 @@ public static class WindowDiscovery
             return false;
         }
 
-        if (GetWindow(hwnd, GwOwner) != IntPtr.Zero)
+        // 被 owner 拥有的窗口（弹层、提示气泡）默认不进任务栏，但显式声明 WS_EX_APPWINDOW 的除外。
+        if ((exStyle & WindowInterop.WS_EX_APPWINDOW) != WindowInterop.WS_EX_APPWINDOW
+            && GetWindow(hwnd, GwOwner) != IntPtr.Zero)
         {
             return false;
         }
@@ -286,14 +482,29 @@ public static class WindowDiscovery
         }
 
         var bounds = ReadBounds(hwnd);
-        if (bounds.Width <= 20 || bounds.Height <= 20)
+        // 最小化的无边框窗口（如 Qt 窗口）矩形可能缩成极小值，不可据此误杀。
+        if (!WindowActivator.IsMinimized(hwnd) && (bounds.Width <= 20 || bounds.Height <= 20))
         {
             return false;
         }
 
         // 没有标题的窗口（宿主窗、工具浮层）不算一个任务。这一句要跨进程问那个窗口本人，
         // 所以排在所有本地读取之后：只有真的像「一个任务窗口」的才付这个代价。
-        return HasTitle(hwnd);
+        if (!HasTitle(hwnd))
+        {
+            return false;
+        }
+
+        var title = ReadTitle(hwnd);
+        var className = ClassOf(hwnd);
+        if (IsInternalHelperWindow(hwnd, title, className))
+        {
+            return false;
+        }
+
+        var owner = processIdOverride ?? OwnerProcessId(hwnd, RawProcessId(hwnd));
+        info = new WindowInfo(hwnd, owner, title, bounds);
+        return true;
     }
 
     /// <summary>

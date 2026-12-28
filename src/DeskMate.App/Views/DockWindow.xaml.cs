@@ -1,5 +1,7 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -71,6 +73,7 @@ public partial class DockWindow : Window
     private readonly DispatcherTimer _previewShowTimer;
     private readonly DispatcherTimer _previewHideTimer;
     private readonly DispatcherTimer _taskbarOrderTimer;
+    private readonly DispatcherTimer _stickyNoteClickTimer;
 
     /// <summary>
     /// 桌面 Z 序变化钩子。贴边时 Dock 与任务栏在同一条带子里抢位置，explorer 抢走的那一刻
@@ -108,6 +111,9 @@ public partial class DockWindow : Window
     private DockItemViewModel? _pendingPreviewItem;
     private Task<IReadOnlyList<AppWindowInfo>>? _pendingPreviewWindows;
 
+    /// <summary>上一次布局里每个图标槽位（相对窗口内容）。增删图标时用它算「从哪滑到哪」。</summary>
+    private readonly Dictionary<string, Rect> _itemSlots = new();
+
     /// <summary>构造 Dock 窗口。</summary>
     public DockWindow(DockViewModel viewModel, IConfigService config, WindowPreviewWindow preview, ILogger<DockWindow> logger)
     {
@@ -134,7 +140,9 @@ public partial class DockWindow : Window
         _previewHideTimer = new DispatcherTimer { Interval = PreviewHideDelay };
         _previewHideTimer.Tick += (_, _) =>
         {
-            if (_preview.IsPointerInside || IsMouseOver)
+            // 只认「指针还在预览里」或「还压着那枚图标」。以前这里用窗口的 IsMouseOver 判断，
+            // 结果鼠标移出图标、但还停在 Dock 的空白/别的图标上时，预览永远收不掉。
+            if (_preview.IsPointerInside || _pendingPreviewControl is { IsPointerOver: true })
             {
                 return;
             }
@@ -145,6 +153,26 @@ public partial class DockWindow : Window
 
         _taskbarOrderTimer = new DispatcherTimer { Interval = TaskbarOrderInterval };
         _taskbarOrderTimer.Tick += (_, _) => KeepAboveTaskbar();
+
+        // 区分便签图标的单击（打开/恢复/收起）与双击（新建一张便签）
+        _stickyNoteClickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        _stickyNoteClickTimer.Tick += (_, _) =>
+        {
+            _stickyNoteClickTimer.Stop();
+            StickyNoteRequested?.Invoke(this, EventArgs.Empty);
+        };
+
+        // 便签图标右键菜单同样需要接入 DockMenuDismisser，否则点桌面/其他窗口关不掉。
+        if (StickyNoteButton.ContextMenu is { } stickyMenu)
+        {
+            stickyMenu.Opened += (s, _) =>
+            {
+                if (s is ContextMenu menu)
+                {
+                    DockMenuDismisser.Track(menu);
+                }
+            };
+        }
 
         _config.ConfigChanged += OnConfigChanged;
         _viewModel.RelocateRequested += OnRelocateRequested;
@@ -162,8 +190,37 @@ public partial class DockWindow : Window
         // MouseEnter 是直接事件，不冒泡，所以用类级别的路由事件从图标控件收集悬停信息。
         AddHandler(DockItemControl.HoverChangedEvent, new RoutedEventHandler(OnItemHoverChanged));
 
+        // 图标增删的过渡：新图标自己淡入，老图标由窗口负责「幽灵淡出 + 邻居滑动」。
+        _viewModel.Items.CollectionChanged += OnDockItemsChanged;
+        ItemsHost.LayoutUpdated += OnItemsHostLayoutUpdated;
+
         Chrome.MouseEnter += (_, _) => _autoHideTimer.Stop();
-        Chrome.MouseLeave += (_, _) => ScheduleAutoHide();
+        Chrome.MouseLeave += (_, _) =>
+        {
+            // 指针离开整条 Dock：所有图标一起缩回原尺寸。
+            // 这一步不能指望各自控件的 IsMouseOver —— 它在上次点图标、应用窗口抢走鼠标之后会停住。
+            UpdateHoverFromPoint(null);
+            ScheduleAutoHide();
+        };
+        Chrome.PreviewMouseMove += (_, e) =>
+        {
+            var point = e.GetPosition(ItemsHost);
+            UpdateHoverFromPoint(point);
+
+            // 点击图标会收起预览；若指针留在同一枚运行中图标上并重新移动，允许再次排程弹出预览。
+            if (!_dragging && !_dragPressed && !_preview.IsShowing && !_previewShowTimer.IsEnabled)
+            {
+                var windowPos = e.GetPosition(this);
+                var moved = Math.Abs(windowPos.X - _dragStart.X) >= 4 || Math.Abs(windowPos.Y - _dragStart.Y) >= 4;
+                if (moved && _hoveredIndex >= 0 && _hoveredIndex < ItemsHost.Items.Count
+                    && ItemsHost.ItemContainerGenerator.ContainerFromIndex(_hoveredIndex) is FrameworkElement container
+                    && FindItemControl(container) is { IsPointerOver: true } control
+                    && control.DataContext is DockItemViewModel { IsRunning: true } item)
+                {
+                    SchedulePreview(control, item);
+                }
+            }
+        };
 
         // 增删图标会改变 ActualWidth，必须重新居中；SizeChanged 是事件而非虚方法，不能 override。
         SizeChanged += (_, _) => Reposition();
@@ -174,6 +231,61 @@ public partial class DockWindow : Window
 
     /// <summary>左端的文件夹按钮被按下：由 AppShell 决定呼出文件夹管理。</summary>
     public event EventHandler? FolderManagerRequested;
+
+    /// <summary>便签图标单击：打开/恢复/隐藏便签。</summary>
+    public event EventHandler? StickyNoteRequested;
+
+    /// <summary>便签图标双击（或右键新建）：额外新建一张便签。</summary>
+    public event EventHandler? StickyNoteNewRequested;
+
+    /// <summary>便签图标右键「显示全部便签」。</summary>
+    public event EventHandler? StickyNoteShowAllRequested;
+
+    /// <summary>便签图标右键「隐藏全部到 Dock」。</summary>
+    public event EventHandler? StickyNoteHideAllRequested;
+
+    /// <summary>便签图标右键「AI 润色设置」。</summary>
+    public event EventHandler? SettingsRequested;
+
+    private int _stickyNoteVisibleCount;
+    private int _stickyNoteTotalCount;
+    private bool _stickyNoteHasHidden;
+
+    /// <summary>更新 Dock 便签图标底部的状态指示点与悬停提示。</summary>
+    public void UpdateStickyNoteIndicator(int visibleCount, int totalCount, bool hasHidden)
+    {
+        _stickyNoteVisibleCount = visibleCount;
+        _stickyNoteTotalCount = totalCount;
+        _stickyNoteHasHidden = hasHidden;
+
+        var vertical = IsVertical;
+        if (visibleCount > 0)
+        {
+            StickyNoteIndicator.Visibility = Visibility.Visible;
+            var length = visibleCount >= 2 ? 12 : 6;
+            StickyNoteIndicator.Width = vertical ? 3.5 : length;
+            StickyNoteIndicator.Height = vertical ? length : 3.5;
+            StickyNoteIndicator.Opacity = 1.0;
+            StickyNoteButton.ToolTip = visibleCount >= 2
+                ? $"便签（当前显示 {visibleCount} 张）· 单击置前/隐藏 · 双击新建一张"
+                : "便签（运行中）· 单击置前/隐藏 · 双击新建一张";
+        }
+        else if (hasHidden && totalCount > 0)
+        {
+            StickyNoteIndicator.Visibility = Visibility.Visible;
+            StickyNoteIndicator.Width = vertical ? 3.5 : 5;
+            StickyNoteIndicator.Height = vertical ? 5 : 3.5;
+            StickyNoteIndicator.Opacity = 0.45;
+            StickyNoteButton.ToolTip = totalCount >= 2
+                ? $"便签（{totalCount} 张已隐藏到 Dock）· 单击恢复 · 双击新建一张"
+                : "便签（已隐藏到 Dock）· 单击恢复 · 双击新建一张";
+        }
+        else
+        {
+            StickyNoteIndicator.Visibility = Visibility.Collapsed;
+            StickyNoteButton.ToolTip = "便签 · 单击打开 · 双击新建一张便签";
+        }
+    }
 
     /// <summary>由 AppShell 下发：用户开关 与 全屏让路 合成后的最终可见性。</summary>
     public void SetVisibility(bool visible)
@@ -191,6 +303,11 @@ public partial class DockWindow : Window
             _overlapsTaskbar = false;
             _preview.Dismiss();
             _viewModel.StopRunningPolling();
+
+            // Dock 一收起来，指针位置就无从判断了：所有图标先缩回原尺寸，
+            // 免得下次出来还带着「上次悬停时」的大小。
+            UpdateHoverFromPoint(null);
+
             if (IsVisible)
             {
                 Hide();
@@ -224,6 +341,7 @@ public partial class DockWindow : Window
         _hotZoneTimer.Stop();
         _autoHideTimer.Stop();
         _taskbarOrderTimer.Stop();
+        _stickyNoteClickTimer.Stop();
         _viewModel.StopRunningPolling();
         Close();
     }
@@ -248,6 +366,7 @@ public partial class DockWindow : Window
     {
         base.OnContentRendered(e);
 
+        Serilog.Log.Debug("启动阶段 Dock 首帧已画出");
         await _viewModel.LoadAsync();
         ApplyOrientation();
         ApplyAppearance();
@@ -264,12 +383,15 @@ public partial class DockWindow : Window
         _source = null;
         _previewShowTimer.Stop();
         _previewHideTimer.Stop();
+        _stickyNoteClickTimer.Stop();
         _preview.Dismiss();
 
         _config.ConfigChanged -= OnConfigChanged;
         _viewModel.RelocateRequested -= OnRelocateRequested;
         _viewModel.RenameRequested -= OnRenameRequested;
         _viewModel.IconRequested -= OnIconRequested;
+        _viewModel.Items.CollectionChanged -= OnDockItemsChanged;
+        ItemsHost.LayoutUpdated -= OnItemsHostLayoutUpdated;
         _viewModel.StopRunningPolling();
         base.OnClosed(e);
     }
@@ -282,6 +404,7 @@ public partial class DockWindow : Window
         // 拖一个正在运行的应用时预览会在手底下弹出来。
         _previewShowTimer.Stop();
         _previewHideTimer.Stop();
+        _stickyNoteClickTimer.Stop();
         _preview.Dismiss();
         // 音乐控件位置固定（启动台、文件夹按钮之后的第三格），不参与拖拽。
         var candidate = ResolveItem(e.OriginalSource as DependencyObject);
@@ -434,9 +557,12 @@ public partial class DockWindow : Window
         }
 
         container.Opacity = DraggedGhostOpacity;
-        container.RenderTransform = IsVertical
-            ? new TranslateTransform(-DraggedLiftPixels, 0)
-            : new TranslateTransform(0, -DraggedLiftPixels);
+        container.RenderTransform = _config.Current.DockPosition switch
+        {
+            "Left" => new TranslateTransform(DraggedLiftPixels, 0),
+            "Right" => new TranslateTransform(-DraggedLiftPixels, 0),
+            _ => new TranslateTransform(0, -DraggedLiftPixels),
+        };
     }
 
     private void ClearDragVisual(FrameworkElement? container)
@@ -448,6 +574,134 @@ public partial class DockWindow : Window
 
         container.Opacity = 1;
         container.RenderTransform = null;
+    }
+
+    // ==================== 图标增删的过渡 ====================
+
+    /// <summary>
+    /// 集合一变就记下变化前的槽位：CollectionChanged 早于这次布局，_itemSlots 里还是旧位置。
+    /// 被移除的图标当场造一个幽灵淡出；其余图标等布局落定后从旧位置滑到新位置。
+    /// </summary>
+    private void OnDockItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        var before = new Dictionary<string, Rect>(_itemSlots, StringComparer.OrdinalIgnoreCase);
+
+        if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems is { } removed)
+        {
+            foreach (var item in removed.OfType<DockItemViewModel>())
+            {
+                SpawnRemovalGhost(item, before);
+            }
+        }
+
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => AnimateReflow(before)));
+    }
+
+    private void OnItemsHostLayoutUpdated(object? sender, EventArgs e) => CaptureItemSlots();
+
+    /// <summary>记录每个图标容器的布局槽位。用 LayoutInformation 而不是 TranslatePoint：
+    /// 后者会把悬停让位的 RenderTransform 也算进去，之后算滑动起点就会偏。</summary>
+    private void CaptureItemSlots()
+    {
+        _itemSlots.Clear();
+        var origin = ItemsHost.TranslatePoint(new Point(0, 0), Root);
+
+        for (var index = 0; index < ItemsHost.Items.Count; index++)
+        {
+            if (ItemsHost.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
+                || ItemsHost.Items[index] is not DockItemViewModel item)
+            {
+                continue;
+            }
+
+            var slot = LayoutInformation.GetLayoutSlot(container);
+            _itemSlots[item.Id] = new Rect(origin.X + slot.X, origin.Y + slot.Y, slot.Width, slot.Height);
+        }
+    }
+
+    /// <summary>布局落定后，让还活着的图标从「变化前的位置」滑到新位置，而不是瞬间跳过去。</summary>
+    private void AnimateReflow(IReadOnlyDictionary<string, Rect> before)
+    {
+        if (_dragging)
+        {
+            // 拖拽自己就是这么动的，再叠一层动画会打架。
+            CaptureItemSlots();
+            return;
+        }
+
+        var origin = ItemsHost.TranslatePoint(new Point(0, 0), Root);
+        var duration = TimeSpan.FromMilliseconds(180);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        for (var index = 0; index < ItemsHost.Items.Count; index++)
+        {
+            if (ItemsHost.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
+                || ItemsHost.Items[index] is not DockItemViewModel item
+                || !before.TryGetValue(item.Id, out var old))
+            {
+                continue;
+            }
+
+            var slot = LayoutInformation.GetLayoutSlot(container);
+            var deltaX = old.X - (origin.X + slot.X);
+            var deltaY = old.Y - (origin.Y + slot.Y);
+            if (Math.Abs(deltaX) < 0.5 && Math.Abs(deltaY) < 0.5)
+            {
+                continue;
+            }
+
+            if (container.RenderTransform is not TranslateTransform transform || transform.IsFrozen)
+            {
+                transform = new TranslateTransform();
+                container.RenderTransform = transform;
+            }
+
+            // 水平停靠时只有 X 会变，竖直时只有 Y；另一轴保持 0。
+            transform.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(IsVertical ? 0 : deltaX, 0, duration) { EasingFunction = ease });
+            transform.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(IsVertical ? deltaY : 0, 0, duration) { EasingFunction = ease });
+        }
+
+        CaptureItemSlots();
+    }
+
+    /// <summary>
+    /// 被移除的图标在动画层里留一个「幽灵」：位置沿用移除前的槽位，170ms 内缩小并淡出。
+    /// 元素已经从 ItemsControl 里拿掉了，这是让「删除」看起来有收尾的唯一办法。
+    /// </summary>
+    private void SpawnRemovalGhost(DockItemViewModel item, IReadOnlyDictionary<string, Rect> slots)
+    {
+        if (!slots.TryGetValue(item.Id, out var rect) || rect.Width <= 0 || rect.Height <= 0)
+        {
+            return;
+        }
+
+        var ghost = new DockItemControl
+        {
+            DataContext = item,
+            Width = rect.Width,
+            Height = rect.Height,
+            IsHitTestVisible = false,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            SuppressEntranceAnimation = true,
+        };
+
+        var scale = new ScaleTransform(1, 1);
+        ghost.RenderTransform = scale;
+
+        Canvas.SetLeft(ghost, rect.X);
+        Canvas.SetTop(ghost, rect.Y);
+        AnimationLayer.Children.Add(ghost);
+
+        var duration = TimeSpan.FromMilliseconds(170);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1, 0, duration) { EasingFunction = ease };
+        fade.Completed += (_, _) => AnimationLayer.Children.Remove(ghost);
+
+        ghost.BeginAnimation(OpacityProperty, fade);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.6, duration) { EasingFunction = ease });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.6, duration) { EasingFunction = ease });
     }
 
     /// <summary>
@@ -536,7 +790,7 @@ public partial class DockWindow : Window
             pinnedStart = items.Count;
         }
 
-        // 音乐控件占 0 号位，谁都不许挪到它前面。
+        // 音乐控件占 0 号位，谁都不许挪到它前面；运行区在左，固定区在右。
         var min = musicIndex >= 0 ? 1 : 0;
 
         if (dragged.IsPinned)
@@ -544,7 +798,7 @@ public partial class DockWindow : Window
             return Math.Clamp(target, Math.Max(pinnedStart, min), items.Count - 1);
         }
 
-        // 运行区临时项：只能在 [min, pinnedStart-1] 里挪；区里只剩它一个时原地不动。
+        // 运行区临时项：只能在 [min, pinnedStart - 1] 里挪；区里只剩它一个时原地不动。
         var runningEnd = Math.Max(pinnedStart - 1, min);
         return Math.Clamp(target, min, runningEnd);
     }
@@ -563,6 +817,30 @@ public partial class DockWindow : Window
     private void OnAddButtonClick(object sender, RoutedEventArgs e) => LauncherRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnFolderButtonClick(object sender, RoutedEventArgs e) => FolderManagerRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnStickyNoteMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount >= 2)
+        {
+            _stickyNoteClickTimer.Stop();
+            StickyNoteNewRequested?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            _stickyNoteClickTimer.Stop();
+            _stickyNoteClickTimer.Start();
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnStickyNoteMenuNewClick(object sender, RoutedEventArgs e) => StickyNoteNewRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnStickyNoteMenuShowAllClick(object sender, RoutedEventArgs e) => StickyNoteShowAllRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnStickyNoteMenuHideAllClick(object sender, RoutedEventArgs e) => StickyNoteHideAllRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnStickyNoteMenuSettingsClick(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>失效图标的「重新选择目标」：弹文件框挑一个新的程序或快捷方式。</summary>
     private async void OnRelocateRequested(object? sender, string id)
@@ -625,6 +903,27 @@ public partial class DockWindow : Window
         return IntPtr.Zero;
     }
 
+    /// <summary>
+    /// 按指针位置重算每枚图标的悬停状态。不用控件自己的 IsMouseOver：
+    /// 点了图标、启动的应用窗口把鼠标「接」过去之后，那个标记会停在 true 不再更新，
+    /// 于是图标冻在按下时的 1.15，悬停/移开都不再响应（用户报的「打开应用后变大、关掉不缩回」）。
+    /// </summary>
+    private void UpdateHoverFromPoint(Point? position)
+    {
+        for (var index = 0; index < ItemsHost.Items.Count; index++)
+        {
+            if (ItemsHost.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
+                || FindItemControl(container) is not { } control)
+            {
+                continue;
+            }
+
+            var inside = position is { } point
+                         && System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(container).Contains(point);
+            control.SetHovered(inside);
+        }
+    }
+
     private void OnItemHoverChanged(object sender, RoutedEventArgs e)
     {
         // 图标控件在事件参数里把自己带上来：sender 是挂处理器的窗口，Source 会被路由改写成外层容器。
@@ -680,9 +979,11 @@ public partial class DockWindow : Window
         }
 
         _previewHideTimer.Stop();
-        if (!ReferenceEquals(_pendingPreviewItem, item))
+        // 必须每次刷新控件引用：容器重建后同一个 item 对应的 DockItemControl 可能已经换新，
+        // 只在 item 变更时更新会导致 OnPreviewShowTick 读到旧控件的 IsPointerOver=false 而误取消预览。
+        _pendingPreviewControl = control;
+        if (!ReferenceEquals(_pendingPreviewItem, item) || _pendingPreviewWindows is null)
         {
-            _pendingPreviewControl = control;
             _pendingPreviewItem = item;
 
             // 把 EnumWindows 挪到悬停计时之前并行跑：等 160ms 到了再查，预览就晚这么多。
@@ -734,8 +1035,15 @@ public partial class DockWindow : Window
                 return;
             }
 
-            var offset = control.TranslatePoint(new Point(control.ActualWidth / 2, 0), this);
-            _preview.ShowFor(windows, Left + offset.X, Top + offset.Y, VisualTreeHelper.GetDpi(this).DpiScaleX);
+            var position = _config.Current.DockPosition;
+            var anchorPoint = position switch
+            {
+                "Left" => new Point(control.ActualWidth, control.ActualHeight / 2),
+                "Right" => new Point(0, control.ActualHeight / 2),
+                _ => new Point(control.ActualWidth / 2, 0),
+            };
+            var offset = control.TranslatePoint(anchorPoint, this);
+            _preview.ShowFor(windows, Left + offset.X, Top + offset.Y, VisualTreeHelper.GetDpi(this).DpiScaleX, position);
             _logger.LogDebug("预览 {Name}：已弹出 {Count} 个窗口", item.DisplayName, windows.Count);
         }
         catch (Exception ex)
@@ -799,12 +1107,28 @@ public partial class DockWindow : Window
     private static void SetDropEffect(DragEventArgs e)
     {
         // 内部排序不走 OLE 拖拽（自己实现的实时换位），这里只认外部来源。
-        e.Effects = e.Data.GetDataPresent(AppPathFormat)
-            ? DragDropEffects.Copy
-            : e.Data.GetDataPresent(DataFormats.FileDrop)
-                ? DragDropEffects.Link
-                : DragDropEffects.None;
+        if (e.Data.GetDataPresent(AppPathFormat))
+        {
+            e.Effects = (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
 
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            // 源端（如文件管理器列表）可能只允许 Copy；若强行回 Link 会被 OLE 判成禁止投放。
+            e.Effects = (e.AllowedEffects & DragDropEffects.Copy) != 0
+                ? DragDropEffects.Copy
+                : (e.AllowedEffects & DragDropEffects.Link) != 0
+                    ? DragDropEffects.Link
+                    : (e.AllowedEffects & DragDropEffects.Move) != 0
+                        ? DragDropEffects.Move
+                        : DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        e.Effects = DragDropEffects.None;
         e.Handled = true;
     }
 
@@ -852,8 +1176,7 @@ public partial class DockWindow : Window
     }
 
     /// <summary>
-    /// Dock 收的东西：可启动项（exe / lnk / url）以及文件夹本身。
-    /// 文件夹是用户最自然的拖拽预期 —— 常用目录钉在底边，点一下就是资源管理器打开它。
+    /// Dock 收的东西：文件夹、应用或任意文件（拖上来的文件夹支持堆栈展开，文件可直接用默认程序打开）。
     /// </summary>
     private static bool IsLaunchable(string? path)
     {
@@ -862,15 +1185,7 @@ public partial class DockWindow : Window
             return false;
         }
 
-        if (Directory.Exists(path))
-        {
-            return true;
-        }
-
-        var extension = Path.GetExtension(path);
-        return extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
+        return Directory.Exists(path) || File.Exists(path);
     }
 
     private DockItemViewModel? ResolveItem(DependencyObject? source)
@@ -926,15 +1241,50 @@ public partial class DockWindow : Window
 
     private void ApplyOrientation()
     {
+        var position = _config.Current.DockPosition;
         var vertical = IsVertical;
+        _viewModel.DockPosition = position;
         _viewModel.IsVertical = vertical;
 
         RootStrip.Orientation = vertical ? Orientation.Vertical : Orientation.Horizontal;
 
         var buttonMargin = vertical ? new Thickness(0, 3, 0, 3) : new Thickness(3, 0, 3, 0);
-        LauncherButton.Margin = buttonMargin;
-        FolderButton.Margin = buttonMargin;
-        AddButton.Margin = buttonMargin;
+        var anchorOrigin = position switch
+        {
+            "Left" => new Point(0.0, 0.5),
+            "Right" => new Point(1.0, 0.5),
+            _ => new Point(0.5, 1.0),
+        };
+        foreach (var btn in new[] { LauncherButton, StickyNoteButton, FolderButton, AddButton })
+        {
+            btn.Margin = buttonMargin;
+            btn.RenderTransformOrigin = anchorOrigin;
+        }
+
+        switch (position)
+        {
+            case "Left":
+                StickyNoteIndicator.HorizontalAlignment = HorizontalAlignment.Left;
+                StickyNoteIndicator.VerticalAlignment = VerticalAlignment.Center;
+                StickyNoteIndicator.Margin = new Thickness(0.5, 0, 0, 0);
+                break;
+            case "Right":
+                StickyNoteIndicator.HorizontalAlignment = HorizontalAlignment.Right;
+                StickyNoteIndicator.VerticalAlignment = VerticalAlignment.Center;
+                StickyNoteIndicator.Margin = new Thickness(0, 0, 0.5, 0);
+                break;
+            default:
+                StickyNoteIndicator.HorizontalAlignment = HorizontalAlignment.Center;
+                StickyNoteIndicator.VerticalAlignment = VerticalAlignment.Bottom;
+                StickyNoteIndicator.Margin = new Thickness(0, 0, 0, 0.5);
+                break;
+        }
+
+        BuiltInSeparator.Width = vertical ? 26 : 1;
+        BuiltInSeparator.Height = vertical ? 1 : 26;
+        BuiltInSeparator.Margin = vertical ? new Thickness(0, 6, 0, 4) : new Thickness(6, 0, 4, 0);
+
+        UpdateStickyNoteIndicator(_stickyNoteVisibleCount, _stickyNoteTotalCount, _stickyNoteHasHidden);
 
         ItemsHost.ItemsPanel = (ItemsPanelTemplate)Resources[vertical ? "VerticalDockPanel" : "HorizontalDockPanel"];
         ItemsHost.ItemContainerStyle = (Style)Resources[vertical ? "VerticalContainerStyle" : "HorizontalContainerStyle"];
@@ -1178,6 +1528,14 @@ public partial class DockWindow : Window
         }
 
         WindowInterop.SetTopmost(hwnd, true);
+        if (_preview.IsShowing)
+        {
+            var previewHwnd = new WindowInteropHelper(_preview).Handle;
+            if (previewHwnd != IntPtr.Zero)
+            {
+                WindowInterop.SetTopmost(previewHwnd, true);
+            }
+        }
         if (!_raisedAboveTaskbar)
         {
             _raisedAboveTaskbar = true;

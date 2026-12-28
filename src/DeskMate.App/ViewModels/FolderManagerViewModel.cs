@@ -11,6 +11,22 @@ using Microsoft.Extensions.Logging;
 
 namespace DeskMate.App.ViewModels;
 
+/// <summary>文件夹浏览导航方向，供窗口播放对应的滑入或缩入过渡动画。</summary>
+public enum BrowseNavigationDirection
+{
+    /// <summary>进入子文件夹。</summary>
+    Forward,
+
+    /// <summary>返回上一级或向浅层跳转。</summary>
+    Back,
+
+    /// <summary>从卡片网格进入浏览列表。</summary>
+    EnterBrowse,
+
+    /// <summary>退出浏览列表回到卡片网格。</summary>
+    ExitBrowse,
+}
+
 /// <summary>
 /// 文件夹管理面板的视图模型。所有增删改都只作用于 config.json 里的路径引用。
 /// </summary>
@@ -19,6 +35,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     private const string AllTabId = "all";
     private const string UngroupedTabId = "none";
     private const string FavoritesTabId = "fav";
+    private const string ThisPcTabId = "thispc";
 
     /// <summary>浏览列表一屏渲染多少行；滚到底自动补下一批。</summary>
     private const int BrowsePageSize = 50;
@@ -81,6 +98,12 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     private bool _browseLive;
     private int _browseGeneration;
 
+    /// <summary>真实窗口才开启：载入/刷新时把桌面上新出现的文件夹自动纳入管理。</summary>
+    private bool _desktopSync;
+
+    /// <summary>上一次载入从桌面自动收进来几个（0 = 没有新增）。</summary>
+    private int _lastDesktopAdditions;
+
     /// <summary>后台列举正在进行：列表末尾给一行「正在数」，不许说成空目录。</summary>
     private bool _browseLoading;
 
@@ -122,8 +145,9 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// <summary>真的去 stat 过几个目录（缓存命中不算），与 <see cref="FootprintProbes"/> 同样只给测试与自检看。</summary>
     public int TimeProbes { get; private set; }
 
-    // 预览面板的下钻状态：点进子目录之后要能一层层退回去。
+    // 预览面板的下钻状态：点进子目录之后要能一层层退回去，也能前进或向上一级。
     private readonly Stack<string> _previewBack = new();
+    private readonly Stack<string> _previewForward = new();
     private string _previewPath = string.Empty;
 
     // 预览是从哪张卡片点进来的。下钻到子目录之后，「＋ 新建」建的东西仍然要算回这张卡片的条目数。
@@ -188,6 +212,15 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// <summary>某一行的「移到回收站」：请窗口先二次确认，那一下是不可逆感最强的操作。</summary>
     public event EventHandler<EntryTarget>? EntryDeleteConfirmRequested;
 
+    /// <summary>某一行的「永久删除」：请窗口先二次确认 —— 不进回收站，删了就真没了。</summary>
+    public event EventHandler<EntryTarget>? EntryPermanentDeleteConfirmRequested;
+
+    /// <summary>多选行的「移到回收站」：请窗口先二次确认。</summary>
+    public event EventHandler<IReadOnlyList<EntryTarget>>? EntriesDeleteConfirmRequested;
+
+    /// <summary>多选行的「永久删除」：请窗口先二次确认。</summary>
+    public event EventHandler<IReadOnlyList<EntryTarget>>? EntriesPermanentDeleteConfirmRequested;
+
     /// <summary>当前展示的卡片。</summary>
     public ObservableCollection<FolderCardViewModel> Cards { get; } = new();
 
@@ -196,6 +229,12 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
     /// <summary>右键「换分组」子菜单。</summary>
     public ObservableCollection<GroupTab> GroupMenu { get; } = new();
+
+    /// <summary>
+    /// 「此电脑」里的位置：本机磁盘 + 桌面/下载/文档/图片/音乐/视频。
+    /// 有了它，面板就不只是管桌面和几个受管目录，任何盘都能从这儿走进去。
+    /// </summary>
+    public ObservableCollection<PlaceEntry> Places { get; } = new();
 
     /// <summary>预览面板条目。</summary>
     public ObservableCollection<PreviewEntry> PreviewItems { get; } = new();
@@ -216,6 +255,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsSearchView))]
     [NotifyPropertyChangedFor(nameof(IsFolderView))]
     [NotifyPropertyChangedFor(nameof(IsDesktopView))]
+    [NotifyPropertyChangedFor(nameof(IsThisPcView))]
     [NotifyPropertyChangedFor(nameof(ViewHint))]
     private string _keyword = string.Empty;
 
@@ -224,6 +264,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsFolderView))]
     [NotifyPropertyChangedFor(nameof(IsFavoritesView))]
     [NotifyPropertyChangedFor(nameof(IsSearchView))]
+    [NotifyPropertyChangedFor(nameof(IsThisPcView))]
     [NotifyPropertyChangedFor(nameof(ViewHint))]
     private string _selectedTabId = AllTabId;
 
@@ -239,8 +280,11 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// <summary>当前是收藏视图。</summary>
     public bool IsFavoritesView => SelectedTabId == FavoritesTabId;
 
+    /// <summary>当前是「此电脑」视图：列本机磁盘与系统文件夹，点进去就浏览整块盘。</summary>
+    public bool IsThisPcView => !IsSearchView && SelectedTabId == ThisPcTabId;
+
     /// <summary>当前是文件夹引用视图（全部 / 未分组 / 用户分组）。</summary>
-    public bool IsFolderView => !IsSearchView && !IsDesktopView && !IsFavoritesView;
+    public bool IsFolderView => !IsSearchView && !IsDesktopView && !IsFavoritesView && !IsThisPcView;
 
     /// <summary>
     /// 主区正在浏览某个文件夹的内部（像资源管理器那样直接走进去），而不是停在卡片网格。
@@ -280,6 +324,8 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             ? "搜索结果跨受管文件夹与桌面文件 · 单击看内容 · 双击打开 · 没找到要的文件的话，Alt+Space 的全局搜索还能搜进受管目录里面"
         : IsFavoritesView
             ? "单击卡片先看内容（目录列它里面的东西，文件直接看它的内容） · 双击才打开 · 点实心 ★ 取消收藏 · 右键可打开所在位置"
+        : IsThisPcView
+            ? "单击磁盘或系统文件夹就走进去 · 进去之后和资源管理器一样：单击看、双击开、右键可以复制 / 重命名 / 永久删除"
             : IsDesktopView
                 ? "单击文件即在右边看内容 · 双击即用系统关联程序打开，与在桌面上双击一致 · 按住可拖到微信 / 浏览器上传区 · 右下角 ☆ 收藏这个文件"
                 : "单击卡片即走进它（左边列它内部、右边可看内容） · Ctrl 加选 / Shift 连选 · 双击用资源管理器打开 · 按住可拖到外部程序 · F2 改名 · Delete 移除 · 右下角 ★ 收藏、＋ 新建";
@@ -297,6 +343,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNewGroupVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAnyOverlayVisible))]
     private bool _isNewGroupOpen;
 
     [ObservableProperty]
@@ -306,6 +353,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsRenameGroupVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAnyOverlayVisible))]
     private bool _isRenameGroupOpen;
 
     /// <summary>正在改名的分组 Id，空串表示浮层没在改任何东西。</summary>
@@ -355,6 +403,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsRenameVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAnyOverlayVisible))]
     private bool _isRenameOpen;
 
     /// <summary>
@@ -376,6 +425,9 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// 不锚住滚动位置就等于「看着看着自己跳回顶部」）。参数是那一行的路径。
     /// </summary>
     public event EventHandler<string>? ScrollToEntryRequested;
+
+    /// <summary>文件夹浏览导航方向事件，供窗口在切换层级前截取快照并在切换后播放过渡动画。</summary>
+    public event EventHandler<BrowseNavigationDirection>? BrowseNavigating;
 
     /// <summary>
     /// 卡片宽度：由窗口报进来的「卡片区实测宽度」算出能放几列，再把宽度平分。
@@ -445,7 +497,9 @@ public sealed partial class FolderManagerViewModel : ObservableObject
                 ? FavoriteCards
                 : IsDesktopView
                     ? DesktopFiles
-                    : Cards;
+                    : IsThisPcView
+                        ? Places
+                        : Cards;
 
     /// <summary>鼠标点某一条时同步焦点：点了 A 再按回车，该动的是 A。</summary>
     public void SetFocus(object? item)
@@ -502,7 +556,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     public void MoveFocusToLast() => ApplyFocus(FocusHost.Count > 0 ? FocusHost[FocusHost.Count - 1] as IFocusable : null);
 
     /// <summary>
-    /// 回车 = 展开焦点条目（目录走进去 / 文件看内容）；Ctrl+回车 = 交给系统打开。
+    /// 回车 = 打开/进入焦点条目（目录在面板内进入，文件用默认程序打开）；Ctrl+回车 = 在资源管理器中打开。
     /// 返回 false 表示这条没得动（占位提示行）。
     /// </summary>
     public bool ActivateFocused(bool openExternally)
@@ -524,16 +578,22 @@ public sealed partial class FolderManagerViewModel : ObservableObject
                 EnterFolder(row);
                 break;
             case PreviewEntry row:
-                PreviewFile(row.Path);
+                OpenPreviewEntry(row);
                 break;
             case FolderCardViewModel card:
                 PreviewCard(card);
                 break;
-            case FavoriteCardViewModel favorite:
+            case FavoriteCardViewModel favorite when Directory.Exists(favorite.FullPath):
                 PreviewFavorite(favorite);
                 break;
+            case FavoriteCardViewModel favorite:
+                OpenExternally(favorite.FullPath, favorite.Title);
+                break;
             case DesktopFileItemViewModel file:
-                PreviewFile(file.Path);
+                OpenDesktopFile(file);
+                break;
+            case PlaceEntry place:
+                OpenPlace(place);
                 break;
             default:
                 return false;
@@ -552,6 +612,8 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
         if (_previewBack.Count > 0)
         {
+            RaiseNavigating(BrowseNavigationDirection.Back);
+            _previewForward.Push(_previewPath);
             ShowPreview(_previewBack.Pop());
             return;
         }
@@ -635,6 +697,327 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
 
         WriteClip(item.FocusPath, $"已复制路径：{item.FocusPath}");
+    }
+
+    /// <summary>
+    /// Ctrl+C：把当前选中的文件/文件夹本身放进剪贴板（CF_HDROP），
+    /// 资源管理器、微信、浏览器上传区都能直接粘贴。DeskMate 自己只读引用，不移动、不复制、不删除。
+    /// 列表里有选中就复制列表，否则复制卡片选中的目录。
+    /// </summary>
+    public void CopySelectionToClipboard()
+    {
+        var paths = CurrentCopyPaths();
+        if (paths.Count == 0)
+        {
+            SetStatus("没有选中可复制的文件");
+            return;
+        }
+
+        try
+        {
+            var data = new System.Windows.DataObject();
+            data.SetData(System.Windows.DataFormats.FileDrop, paths.ToArray());
+
+            // Preferred DropEffect = COPY：粘贴方据此知道这是「复制」而不是「剪切」，不会把原件挪走。
+            data.SetData("Preferred DropEffect", new MemoryStream([1, 0, 0, 0]));
+
+            System.Windows.Clipboard.SetDataObject(data, copy: true);
+            SetStatus(paths.Count == 1
+                ? $"已复制：{Path.GetFileName(paths[0])}"
+                : $"已复制 {paths.Count} 项");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "复制选中项到剪贴板失败");
+            SetStatus("复制失败：剪贴板可能正被其它程序占用，请稍后再试");
+        }
+    }
+
+    /// <summary>
+    /// 右键「复制」：先把这个条目选上（它已经在多选里就保持整批），
+    /// 再走与 Ctrl+C 同一条路，剪贴板里放的是文件本身。
+    /// </summary>
+    public void CopyPreviewEntry(PreviewEntry entry)
+    {
+        if (!entry.HasPath)
+        {
+            return;
+        }
+
+        if (!_rowSelection.Contains(entry.Path))
+        {
+            _rowSelection.Clear();
+            _rowSelection.Add(entry.Path);
+            _rowAnchorPath = entry.Path;
+            SyncRowSelection();
+        }
+
+        CopySelectionToClipboard();
+    }
+
+    /// <summary>Ctrl+C 要复制哪些路径：列表选区优先，其次卡片选区；坏掉的引用不带上。</summary>
+    private List<string> CurrentCopyPaths()
+    {
+        var paths = _rowSelection.Count > 0
+            ? PreviewItems.Where(entry => entry.HasPath && _rowSelection.Contains(entry.Path)).Select(entry => entry.Path).ToList()
+            : CurrentTargets().Select(card => card.RealPath).ToList();
+
+        var focused = _focused?.FocusPath ?? string.Empty;
+        if (paths.Count == 0 && focused.Length > 0)
+        {
+            paths.Add(focused);
+        }
+
+        return paths
+            .Where(path => !string.IsNullOrWhiteSpace(path) && (File.Exists(path) || Directory.Exists(path)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    // ==================== 粘贴：Ctrl+V 把剪贴板里的文件放进当前文件夹 ====================
+
+    private bool _pasting;
+
+    /// <summary>
+    /// Ctrl+V：把资源管理器/桌面复制或剪切的文件粘贴到当前浏览的文件夹。
+    /// 支持复制（保留原件）、剪切（移动）、同名自动加「(2)」，以及文件夹整体粘贴。
+    /// </summary>
+    public async Task PasteFromClipboardAsync()
+    {
+        if (_pasting)
+        {
+            return;
+        }
+
+        var target = ResolvePasteTarget();
+        if (target.Length == 0)
+        {
+            SetStatus("先打开一个文件夹，再粘贴");
+            return;
+        }
+
+        string[] sources;
+        bool cut;
+        try
+        {
+            var data = System.Windows.Clipboard.GetDataObject();
+            if (data?.GetDataPresent(System.Windows.DataFormats.FileDrop) != true
+                || data.GetData(System.Windows.DataFormats.FileDrop) is not string[] dropped
+                || dropped.Length == 0)
+            {
+                SetStatus("剪贴板里没有可粘贴的文件");
+                return;
+            }
+
+            sources = dropped.Where(path => File.Exists(path) || Directory.Exists(path)).ToArray();
+            cut = ClipboardIsCut(data);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "读取剪贴板失败");
+            SetStatus("粘贴失败：剪贴板可能正被其它程序占用");
+            return;
+        }
+
+        if (sources.Length == 0)
+        {
+            SetStatus("剪贴板里没有可粘贴的文件");
+            return;
+        }
+
+        _pasting = true;
+        SetStatus(cut ? "正在移动…" : "正在粘贴…");
+
+        var copied = 0;
+        var failures = new List<string>();
+        try
+        {
+            await Task.Run(() =>
+            {
+                foreach (var source in sources)
+                {
+                    try
+                    {
+                        if (!TryPasteEntry(source, target, cut))
+                        {
+                            failures.Add(Path.GetFileName(source));
+                            continue;
+                        }
+
+                        copied++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "粘贴 {Path} 失败", source);
+                        failures.Add(Path.GetFileName(source));
+                    }
+                }
+            });
+        }
+        finally
+        {
+            _pasting = false;
+        }
+
+        RefreshBrowse();
+
+        if (failures.Count == 0)
+        {
+            SetStatus(cut ? $"已移动 {copied} 项" : $"已粘贴 {copied} 项");
+        }
+        else if (copied == 0)
+        {
+            SetStatus($"粘贴失败：{string.Join("、", failures.Take(3))}");
+        }
+        else
+        {
+            SetStatus($"已粘贴 {copied} 项，{failures.Count} 项失败");
+        }
+    }
+
+    /// <summary>粘贴到哪：正在浏览的这一层优先，其次焦点条目所在的目录。</summary>
+    private string ResolvePasteTarget()
+    {
+        if (IsBrowsing && _previewPath.Length > 0 && Directory.Exists(_previewPath))
+        {
+            return _previewPath;
+        }
+
+        var focused = _focused?.FocusPath ?? string.Empty;
+        if (focused.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (Directory.Exists(focused))
+        {
+            return focused;
+        }
+
+        return Path.GetDirectoryName(focused) ?? string.Empty;
+    }
+
+    /// <summary>复制/剪切一个条目；返回 false 表示这个条目不能放进目标目录（例如粘贴到自身）。</summary>
+    private static bool TryPasteEntry(string source, string targetDirectory, bool cut)
+    {
+        var sourceFull = Path.GetFullPath(source);
+        var targetFull = Path.GetFullPath(targetDirectory);
+
+        if (Directory.Exists(sourceFull))
+        {
+            var prefix = sourceFull.EndsWith(Path.DirectorySeparatorChar)
+                ? sourceFull
+                : sourceFull + Path.DirectorySeparatorChar;
+            if (targetFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(targetFull, sourceFull, StringComparison.OrdinalIgnoreCase))
+            {
+                // 把文件夹粘到它自己或它的子目录里会无限递归，直接拒绝。
+                return false;
+            }
+        }
+
+        var destination = UniqueDestination(targetFull, sourceFull);
+        if (cut)
+        {
+            if (string.Equals(destination, sourceFull, StringComparison.OrdinalIgnoreCase))
+            {
+                // 剪切到同一个目录：位置没变，不当作失败。
+                return true;
+            }
+
+            MoveEntry(sourceFull, destination);
+            return true;
+        }
+
+        if (Directory.Exists(sourceFull))
+        {
+            CopyDirectory(sourceFull, destination);
+        }
+        else
+        {
+            File.Copy(sourceFull, destination, overwrite: false);
+        }
+
+        return true;
+    }
+
+    private static string UniqueDestination(string targetDirectory, string sourcePath)
+    {
+        var name = Path.GetFileName(sourcePath);
+        var destination = Path.Combine(targetDirectory, name);
+        if (!File.Exists(destination) && !Directory.Exists(destination))
+        {
+            return destination;
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+        for (var index = 2; index < 1000; index++)
+        {
+            destination = Path.Combine(targetDirectory, $"{stem} ({index}){extension}");
+            if (!File.Exists(destination) && !Directory.Exists(destination))
+            {
+                return destination;
+            }
+        }
+
+        return Path.Combine(targetDirectory, $"{stem} ({Guid.NewGuid():N}){extension}");
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: false);
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(source))
+        {
+            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+        }
+    }
+
+    private static void MoveEntry(string source, string destination)
+    {
+        if (!Directory.Exists(source))
+        {
+            File.Move(source, destination);
+            return;
+        }
+
+        try
+        {
+            Directory.Move(source, destination);
+        }
+        catch (IOException)
+        {
+            // 跨卷移动目录系统不接受，退回复制后删除。
+            CopyDirectory(source, destination);
+            Directory.Delete(source, recursive: true);
+        }
+    }
+
+    private static bool ClipboardIsCut(System.Windows.IDataObject data)
+    {
+        try
+        {
+            if (data.GetData("Preferred DropEffect") is MemoryStream stream)
+            {
+                stream.Position = 0;
+                var buffer = new byte[4];
+                if (stream.Read(buffer, 0, buffer.Length) == buffer.Length)
+                {
+                    return BitConverter.ToInt32(buffer, 0) == 2;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 剪贴板格式由别的程序提供，读不出来就按复制处理。
+        }
+
+        return false;
     }
 
     // ==================== 路径框：地址栏那一格 ====================
@@ -805,9 +1188,160 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     public async Task LoadAsync()
     {
         await _folders.ValidateAllAsync();
+
+        // 桌面上刚建好的文件夹也要收进来：用户建完回面板点「刷新」，不该还要再去点一次「扫描桌面」。
+        // 只在真实窗口里做（见 EnableDesktopFolderSync），单测不会去碰真桌面。
+        _lastDesktopAdditions = _desktopSync ? await ImportNewDesktopFoldersAsync() : 0;
+
         // 面板可能几小时才打开一次，桌面分类要按现场重扫，不能只靠监听。
         _desktopFiles.Refresh();
         await RebuildViewsAsync();
+
+        // 正在某个文件夹里时，上面那一步只重建了卡片网格，列表还停在旧快照上 ——
+        // 用户点「刷新」看到的「没反应」就是这条：列的是同一批旧条目。
+        if (IsPreviewOpen && _previewPath.Length > 0)
+        {
+            _browseAnchorPath = CurrentAnchorPath();
+            LoadBrowseSnapshot(_previewPath);
+        }
+    }
+
+    /// <summary>
+    /// 工具栏「刷新」/ F5：把当前语境整个重数一遍 —— 卡片、Tab 计数、桌面分类、
+    /// 正在浏览的那一层、此电脑的磁盘列表。刷新完给一句提示，别让人对着同样的画面猜「点了没点」。
+    /// </summary>
+    [RelayCommand]
+    public async Task RefreshAllAsync()
+    {
+        await LoadAsync();
+
+        OnNotice(
+            _lastDesktopAdditions > 0
+                ? $"已刷新 · 桌面新增的 {_lastDesktopAdditions} 个文件夹已加入管理"
+                : IsBrowsing ? "已刷新当前这一层" : "已刷新",
+            ToastKind.Info);
+    }
+
+    /// <summary>
+    /// 由窗口调用：开启「刷新 / 打开面板时把桌面上新出现的文件夹自动收进来」。
+    /// 单元测试不开，免得它们去扫真实桌面、把机器上的目录写进测试配置。
+    /// </summary>
+    public void EnableDesktopFolderSync() => _desktopSync = true;
+
+    /// <summary>上一次载入从桌面自动收进来几个文件夹（给刷新提示用）。</summary>
+    public int LastDesktopAdditions => _lastDesktopAdditions;
+
+    /// <summary>
+    /// 扫一遍桌面（用户桌面 + 公共桌面）的一级目录，把还没纳入管理的加进配置。
+    /// 只加文件夹引用，桌面上的东西一个都不动。
+    /// </summary>
+    private async Task<int> ImportNewDesktopFoldersAsync()
+    {
+        try
+        {
+            var found = await _folders.ScanDesktopFoldersAsync();
+            if (found.Count == 0)
+            {
+                return 0;
+            }
+
+            var known = new HashSet<string>(
+                _folders.GetAll().Select(item => NormalizeFolderPath(item.RealPath)),
+                StringComparer.OrdinalIgnoreCase);
+
+            // 用户主动移除过的桌面文件夹不再自动加回：那个动作的意思就是「别替我管它」。
+            foreach (var ignored in _config.Current.IgnoredDesktopFolders)
+            {
+                known.Add(NormalizeFolderPath(ignored));
+            }
+
+            var added = 0;
+            foreach (var path in found)
+            {
+                if (!known.Add(NormalizeFolderPath(path)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await _folders.AddAsync(path);
+                    added++;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "自动加入桌面的文件夹失败 {Path}", path);
+                }
+            }
+
+            if (added > 0)
+            {
+                _logger.LogDebug("刷新时从桌面自动加入了 {Count} 个文件夹", added);
+            }
+
+            return added;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "扫描桌面文件夹失败");
+            return 0;
+        }
+    }
+
+    /// <summary>与 <c>FolderService.Normalize</c> 同一口径：去引号、去结尾分隔符，路径比较才不会重复。</summary>
+    private static string NormalizeFolderPath(string path)
+        => path.Trim().Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    /// <summary>这个目录是不是桌面上一级文件夹（用户桌面 + 公共桌面）。</summary>
+    private static bool IsOnDesktop(string path)
+    {
+        var target = NormalizeFolderPath(path);
+
+        foreach (var desktop in new[] { WellKnownPaths.UserDesktop, WellKnownPaths.PublicDesktop })
+        {
+            if (desktop.Length == 0)
+            {
+                continue;
+            }
+
+            var root = NormalizeFolderPath(desktop);
+            if (string.Equals(target, root, StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 窗口重新拿到前台时补一次刷新：面板常开在一边，别的程序在盘上增删了东西，
+    /// 回到这里该看到最新的样子。只做便宜的那部分，不重扫全部目录足迹。
+    /// </summary>
+    public async Task AutoRefreshAsync()
+    {
+        _desktopFiles.Refresh();
+
+        // 在别处新建了桌面文件夹再切回来：和点「刷新」一样自动收进来。
+        if (_desktopSync && await ImportNewDesktopFoldersAsync() > 0)
+        {
+            RebuildSource();
+            RebuildTabs();
+            ApplyFilter();
+        }
+
+        if (IsPreviewOpen && _previewPath.Length > 0)
+        {
+            _browseAnchorPath = CurrentAnchorPath();
+            LoadBrowseSnapshot(_previewPath);
+            return;
+        }
+
+        if (IsThisPcView)
+        {
+            RefreshPlaces();
+        }
     }
 
     /// <summary>
@@ -1019,10 +1553,11 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
     }
 
-    /// <summary>单击卡片：在右侧面板里预览这个目录的内容。</summary>
+    /// <summary>进入浏览：在主区列这个文件夹的内部内容（由双击卡片或按回车触发）。</summary>
     public void PreviewCard(FolderCardViewModel card)
     {
         SetFocus(card);
+        RaiseNavigating(IsPreviewOpen ? BrowseNavigationDirection.Forward : BrowseNavigationDirection.EnterBrowse);
         _previewBack.Clear();
         _previewCard = card;
         ShowPreview(card.RealPath);
@@ -1104,6 +1639,84 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         SyncRowSelection();
     }
 
+    /// <summary>全选当前浏览目录中的所有可见/已载入条目。</summary>
+    public void SelectAllRows()
+    {
+        _rowSelection.Clear();
+        foreach (var entry in PreviewItems)
+        {
+            if (entry.HasPath)
+            {
+                _rowSelection.Add(entry.Path);
+            }
+        }
+
+        _rowAnchorPath = PreviewItems.LastOrDefault(e => e.HasPath)?.Path ?? string.Empty;
+        SyncRowSelection();
+    }
+
+    /// <summary>按 F2 重命名当前浏览列表中选中的唯一条目。</summary>
+    public void RenameSelectedRow()
+    {
+        if (_rowSelection.Count == 0)
+        {
+            OnNotice("先选中一个文件或文件夹，再按 F2。", ToastKind.Info);
+            return;
+        }
+
+        if (_rowSelection.Count > 1)
+        {
+            OnNotice("改名一次只能对一个条目，先单击选中它。", ToastKind.Info);
+            return;
+        }
+
+        var path = _rowSelection.First();
+        var entry = PreviewItems.FirstOrDefault(item => item.HasPath && SamePath(item.Path, path));
+        if (entry is not null)
+        {
+            RequestEntryRename(entry);
+        }
+    }
+
+    /// <summary>将当前浏览列表选中的条目（单个或多个）提交确认移到回收站。</summary>
+    public void RequestSelectedRowsRecycle()
+    {
+        var targets = SelectedRowTargets();
+        if (targets.Count == 0)
+        {
+            OnNotice("先选中要移到回收站的文件或文件夹。", ToastKind.Info);
+            return;
+        }
+
+        if (targets.Count == 1)
+        {
+            RequestEntryRecycle(targets[0]);
+            return;
+        }
+
+        EntriesDeleteConfirmRequested?.Invoke(this, targets);
+    }
+
+    private List<EntryTarget> SelectedRowTargets()
+        => PreviewItems
+            .Where(item => item.HasPath && _rowSelection.Contains(item.Path))
+            .Select(item => item.ToTarget())
+            .ToList();
+
+    private List<EntryTarget> ResolveBatchEntryTargets(EntryTarget clicked)
+    {
+        if (_rowSelection.Count >= 2 && _rowSelection.Contains(clicked.Path))
+        {
+            var targets = SelectedRowTargets();
+            if (targets.Count >= 2)
+            {
+                return targets;
+            }
+        }
+
+        return [clicked];
+    }
+
     private void SyncRowSelection()
     {
         foreach (var entry in PreviewItems)
@@ -1112,6 +1725,8 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(SelectedRowCount));
+        OnPropertyChanged(nameof(ShowBatchActionBar));
+        OnPropertyChanged(nameof(BatchSelectionLabel));
         SetStatus(_baseStatus);
     }
 
@@ -1135,7 +1750,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         SyncRowSelection();
     }
 
-    /// <summary>点目录条目：直接在面板里下钻进去，不再开一个资源管理器窗口。</summary>
+    /// <summary>双击目录条目（或按回车）：直接在面板里下钻进去，不再开一个资源管理器窗口。</summary>
     public void EnterFolder(PreviewEntry entry)
     {
         if (!entry.IsDirectory || entry.Path.Length == 0
@@ -1145,7 +1760,9 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
 
         SetFocus(entry);
+        RaiseNavigating(BrowseNavigationDirection.Forward);
         _previewBack.Push(_previewPath);
+        _previewForward.Clear();
         ShowPreview(entry.Path);
     }
 
@@ -1279,14 +1896,51 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// <summary>预览行那一侧的便捷入口。</summary>
     public void RequestEntryRename(PreviewEntry entry) => RequestEntryRename(entry.ToTarget());
 
-    /// <summary>预览行那一侧的便捷入口。</summary>
-    public void RequestEntryRecycle(PreviewEntry entry) => RequestEntryRecycle(entry.ToTarget());
+    /// <summary>请窗口二次确认「永久删除这一行」。真正的删除只在用户点头之后发生（<see cref="DeleteEntryPermanentlyAsync"/>）。</summary>
+    public void RequestEntryPermanentDelete(EntryTarget target)
+    {
+        if (target.Path.Length > 0)
+        {
+            EntryPermanentDeleteConfirmRequested?.Invoke(this, target);
+        }
+    }
+
+    /// <summary>预览行那一侧的便捷入口（多选状态下右键选中项会作用到整批）。</summary>
+    public void RequestEntryRecycle(PreviewEntry entry)
+    {
+        var targets = ResolveBatchEntryTargets(entry.ToTarget());
+        if (targets.Count == 1)
+        {
+            RequestEntryRecycle(targets[0]);
+        }
+        else if (targets.Count > 1)
+        {
+            EntriesDeleteConfirmRequested?.Invoke(this, targets);
+        }
+    }
+
+    /// <summary>预览行那一侧的便捷入口（永久删除；多选状态下右键选中项会作用到整批）。</summary>
+    public void RequestEntryPermanentDelete(PreviewEntry entry)
+    {
+        var targets = ResolveBatchEntryTargets(entry.ToTarget());
+        if (targets.Count == 1)
+        {
+            RequestEntryPermanentDelete(targets[0]);
+        }
+        else if (targets.Count > 1)
+        {
+            EntriesPermanentDeleteConfirmRequested?.Invoke(this, targets);
+        }
+    }
 
     /// <summary>预览行那一侧的便捷入口（改名）。</summary>
     public Task RenameEntryAsync(PreviewEntry entry, string newName) => RenameEntryAsync(entry.ToTarget(), newName);
 
     /// <summary>预览行那一侧的便捷入口（移到回收站）。</summary>
     public Task RecycleEntryAsync(PreviewEntry entry) => RecycleEntryAsync(entry.ToTarget());
+
+    /// <summary>预览行那一侧的便捷入口（永久删除）。</summary>
+    public Task DeleteEntryPermanentlyAsync(PreviewEntry entry) => DeleteEntryPermanentlyAsync(entry.ToTarget());
 
     /// <summary>
     /// 提交改名：只改名字、绝不挪位置；重名或非法字符一律拒绝并说明原因。
@@ -1353,13 +2007,247 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             await _folders.RemoveFavoriteAsync(entry.Path);
         }
 
-        if (FilePreview is not null && SamePath(FilePreview.FullPath, entry.Path))
+        // 回收的是正在浏览的这一层或它的上层：先退出去，别停在一个已经不存在的目录里。
+        if (IsPreviewOpen && IsSameOrInside(_previewPath, entry.Path))
+        {
+            ClosePreview();
+        }
+        else if (FilePreview is not null && SamePath(FilePreview.FullPath, entry.Path))
         {
             DropContent();
         }
 
+        // 回收掉的是受管文件夹本身：把那条引用一起撤掉，否则会留下一张点开就报错的卡片。
+        var referenceRemoved = await RemoveManagedReferenceAsync(entry.Path);
+
         RefreshAfterDiskChange();
+
+        if (referenceRemoved)
+        {
+            RebuildSource();
+            RebuildTabs();
+            ApplyFilter();
+        }
+
         OnNotice($"已把「{entry.Name}」移到回收站，想恢复在回收站里右键「还原」", ToastKind.Success);
+    }
+
+    /// <summary>批量移到回收站（用户已确认）。</summary>
+    public async Task RecycleEntriesAsync(IReadOnlyList<EntryTarget> entries)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        if (entries.Count == 1)
+        {
+            await RecycleEntryAsync(entries[0]);
+            return;
+        }
+
+        var succeeded = 0;
+        var failed = new List<string>();
+        var referenceRemoved = false;
+
+        foreach (var entry in entries)
+        {
+            try
+            {
+                if (!_files.Recycle(entry.Path))
+                {
+                    continue;
+                }
+
+                succeeded++;
+                if (_folders.IsFavorite(entry.Path))
+                {
+                    await _folders.RemoveFavoriteAsync(entry.Path);
+                }
+
+                if (FilePreview is not null && SamePath(FilePreview.FullPath, entry.Path))
+                {
+                    DropContent();
+                }
+
+                if (await RemoveManagedReferenceAsync(entry.Path))
+                {
+                    referenceRemoved = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "批量移到回收站失败 {Path}", entry.Path);
+                failed.Add(entry.Name);
+            }
+        }
+
+        InvalidateFootprints();
+        ClearRowSelection();
+        RefreshAfterDiskChange();
+
+        if (referenceRemoved)
+        {
+            RebuildSource();
+            RebuildTabs();
+            ApplyFilter();
+        }
+
+        if (failed.Count == 0)
+        {
+            OnNotice($"已将 {succeeded} 项移到回收站", ToastKind.Success);
+        }
+        else
+        {
+            OnNotice($"已移到回收站 {succeeded} 项，{failed.Count} 项失败：{string.Join("、", failed.Take(3))}", ToastKind.Warning);
+        }
+    }
+
+    /// <summary>批量永久删除（用户已确认）。</summary>
+    public async Task DeleteEntriesPermanentlyAsync(IReadOnlyList<EntryTarget> entries)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        if (entries.Count == 1)
+        {
+            await DeleteEntryPermanentlyAsync(entries[0]);
+            return;
+        }
+
+        var succeeded = 0;
+        var failed = new List<string>();
+        var referenceRemoved = false;
+
+        foreach (var entry in entries)
+        {
+            try
+            {
+                _files.Delete(entry.Path);
+                succeeded++;
+                if (_folders.IsFavorite(entry.Path))
+                {
+                    await _folders.RemoveFavoriteAsync(entry.Path);
+                }
+
+                if (FilePreview is not null && SamePath(FilePreview.FullPath, entry.Path))
+                {
+                    DropContent();
+                }
+
+                if (await RemoveManagedReferenceAsync(entry.Path))
+                {
+                    referenceRemoved = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "批量永久删除失败 {Path}", entry.Path);
+                failed.Add(entry.Name);
+            }
+        }
+
+        InvalidateFootprints();
+        ClearRowSelection();
+        RefreshAfterDiskChange();
+
+        if (referenceRemoved)
+        {
+            RebuildSource();
+            RebuildTabs();
+            ApplyFilter();
+        }
+
+        if (failed.Count == 0)
+        {
+            OnNotice($"已永久删除 {succeeded} 项", ToastKind.Success);
+        }
+        else
+        {
+            OnNotice($"已永久删除 {succeeded} 项，{failed.Count} 项失败：{string.Join("、", failed.Take(3))}", ToastKind.Warning);
+        }
+    }
+
+    /// <summary>
+    /// 用户点头之后真的抹掉：不进回收站，文件直接删、目录连内容一起删，不可恢复。
+    /// 成功后撤掉指向它的收藏，免得留下一条点开就报错的引用。
+    /// </summary>
+    public async Task DeleteEntryPermanentlyAsync(EntryTarget entry)
+    {
+        try
+        {
+            _files.Delete(entry.Path);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "永久删除失败 {Path}", entry.Path);
+            OnNotice($"没删成：{ex.Message}");
+            return;
+        }
+
+        InvalidateFootprints();
+
+        if (_folders.IsFavorite(entry.Path))
+        {
+            await _folders.RemoveFavoriteAsync(entry.Path);
+        }
+
+        // 删的是正在浏览的这一层或它的上层：先退出去，别停在一个已经不存在的目录里。
+        if (IsPreviewOpen && IsSameOrInside(_previewPath, entry.Path))
+        {
+            ClosePreview();
+        }
+        else if (FilePreview is not null && SamePath(FilePreview.FullPath, entry.Path))
+        {
+            DropContent();
+        }
+
+        // 删掉的是受管文件夹本身：那条引用也要撤掉，否则会留下一张点开就报错的卡片。
+        var referenceRemoved = await RemoveManagedReferenceAsync(entry.Path);
+
+        RefreshAfterDiskChange();
+
+        if (referenceRemoved)
+        {
+            RebuildSource();
+            RebuildTabs();
+            ApplyFilter();
+        }
+
+        OnNotice($"已永久删除「{entry.Name}」", ToastKind.Success);
+    }
+
+    /// <summary>被删掉的目录如果本身就是受管引用，把那条引用一起撤掉。返回是否真的撤了。</summary>
+    private async Task<bool> RemoveManagedReferenceAsync(string path)
+    {
+        var managed = _all.FirstOrDefault(item => SamePath(item.RealPath, path));
+        if (managed is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            await _folders.RemoveAsync(managed.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "永久删除后撤销引用失败 {Id}", managed.Id);
+            return false;
+        }
+    }
+
+    /// <summary><paramref name="path"/> 是不是 <paramref name="root"/> 本身或它里面的某一层。</summary>
+    private static bool IsSameOrInside(string path, string root)
+    {
+        var target = NormalizeFolderPath(path);
+        var basePath = NormalizeFolderPath(root);
+
+        return string.Equals(target, basePath, StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith(basePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1442,6 +2330,8 @@ public sealed partial class FolderManagerViewModel : ObservableObject
 
         if (_previewBack.Count > 0)
         {
+            RaiseNavigating(BrowseNavigationDirection.Back);
+            _previewForward.Push(_previewPath);
             ShowPreview(_previewBack.Pop());
             return;
         }
@@ -1449,13 +2339,85 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         ClosePreview();
     }
 
+    /// <summary>是否还有可前进的历史目录。</summary>
+    public bool CanGoForwardPreview => IsPreviewOpen && _previewForward.Count > 0;
+
+    /// <summary>当前目录是否还有上一级父目录。</summary>
+    public bool CanGoUpPreview => IsPreviewOpen && !string.IsNullOrEmpty(ParentDirectoryOf(_previewPath));
+
+    /// <summary>前进到刚才退回的目录。</summary>
+    [RelayCommand]
+    public void GoForwardPreview()
+    {
+        if (_previewForward.Count == 0)
+        {
+            return;
+        }
+
+        RaiseNavigating(BrowseNavigationDirection.Forward);
+        _previewBack.Push(_previewPath);
+        ShowPreview(_previewForward.Pop());
+    }
+
+    /// <summary>向上一级目录导航。</summary>
+    [RelayCommand]
+    public void GoUpPreview()
+    {
+        var parent = ParentDirectoryOf(_previewPath);
+        if (string.IsNullOrEmpty(parent))
+        {
+            return;
+        }
+
+        RaiseNavigating(BrowseNavigationDirection.Back);
+        _previewBack.Push(_previewPath);
+        _previewForward.Clear();
+        ShowPreview(parent);
+    }
+
+    private static string ParentDirectoryOf(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Path.GetDirectoryName(path.TrimEnd('\\', '/')) ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// 窗口被点 X 关闭（隐藏）时重置回默认首页（「全部」视图、收起预览与目录浏览、清空搜索词与浮层），
+    /// 以便下次打开是干净的默认界面；最小化时不会调用这里，从而保留原页面。
+    /// </summary>
+    public void ResetToDefaultView()
+    {
+        DismissOverlays();
+        ClosePreview();
+        DropContent();
+        Keyword = string.Empty;
+        SelectedTabId = AllTabId;
+    }
+
     /// <summary>退出浏览：关掉内容窗格与目录列表，主区回到卡片网格。</summary>
     [RelayCommand]
     public void ClosePreview()
     {
+        if (IsPreviewOpen)
+        {
+            RaiseNavigating(BrowseNavigationDirection.ExitBrowse);
+        }
+
         FilePreview?.ReleasePdf();
         FilePreview = null;
         _previewBack.Clear();
+        _previewForward.Clear();
         _previewPath = string.Empty;
         PreviewItems.Clear();
         _rowSelection.Clear();
@@ -1965,6 +2927,10 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         OnPropertyChanged(nameof(Breadcrumbs));
         OnPropertyChanged(nameof(IsAddressSegmentsVisible));
         OnPropertyChanged(nameof(IsAddressPlainTextVisible));
+        OnPropertyChanged(nameof(CanGoForwardPreview));
+        OnPropertyChanged(nameof(CanGoUpPreview));
+        OnPropertyChanged(nameof(ShowBatchActionBar));
+        OnPropertyChanged(nameof(BatchSelectionLabel));
     }
 
     /// <summary>把一个路径拆成「盘符 → … → 当前层」的面包屑段。</summary>
@@ -2019,6 +2985,11 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             return;
         }
 
+        var direction = PathDepth(item.Path) < PathDepth(_previewPath)
+            ? BrowseNavigationDirection.Back
+            : BrowseNavigationDirection.Forward;
+        RaiseNavigating(IsPreviewOpen ? direction : BrowseNavigationDirection.EnterBrowse);
+
         // 栈按「目标层的祖先链」重建，而不是把刚才那层压进去：跳完之后 ← 才是继续往上退，
         // 而不是被弹回刚才深钻的那个角落里。
         _previewBack.Clear();
@@ -2029,6 +3000,28 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
 
         ShowPreview(item.Path);
+    }
+
+    private void RaiseNavigating(BrowseNavigationDirection direction) => BrowseNavigating?.Invoke(this, direction);
+
+    private static int PathDepth(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return 0;
+        }
+
+        var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var count = 0;
+        foreach (var ch in trimmed)
+        {
+            if (ch == Path.DirectorySeparatorChar || ch == Path.AltDirectorySeparatorChar)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private static string LeafName(string path)
@@ -2080,12 +3073,17 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     /// <summary>
     /// 把列表里正在看内容的那一行标成选中。列表和内容现在同时出现，
     /// 不标的话右边那块内容对不上「它是列表里的哪一个」。
+    /// <para>
+    /// 多选的那几行也照样亮着：正在看的文件如果本来就在选区里，不能把同伴的高亮擦掉
+    /// （ Ctrl 点两个文件再切下一首，列表只剩一个亮、Ctrl+C 却拷两个，看着就是错的 ）。
+    /// </para>
     /// </summary>
     private void MarkSelected(string path)
     {
         foreach (var entry in PreviewItems)
         {
-            entry.IsSelected = entry.HasPath && SamePath(entry.Path, path);
+            entry.IsSelected = entry.HasPath
+                && (SamePath(entry.Path, path) || _rowSelection.Contains(entry.Path));
         }
     }
 
@@ -2310,6 +3308,32 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             }
         }
 
+        // 桌面上的文件夹被移除时记一笔：刷新会自动收桌面文件夹，不能把用户刚移除的又加回来。
+        var ignored = new HashSet<string>(
+            _config.Current.IgnoredDesktopFolders.Select(NormalizeFolderPath),
+            StringComparer.OrdinalIgnoreCase);
+        var addedIgnores = false;
+        foreach (var card in targets.Where(card => IsOnDesktop(card.RealPath)))
+        {
+            if (ignored.Add(NormalizeFolderPath(card.RealPath)))
+            {
+                _config.Current.IgnoredDesktopFolders.Add(card.RealPath);
+                addedIgnores = true;
+            }
+        }
+
+        if (addedIgnores)
+        {
+            try
+            {
+                await _config.SaveAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "记录桌面忽略列表失败");
+            }
+        }
+
         ClearSelection();
         InvalidateFootprints();
         RebuildSource();
@@ -2426,14 +3450,59 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             return;
         }
 
-        // 单击就是「以这张为准」：无条件收成单选，与资源管理器一致。
-        // 批量处理走的是右键那一下 —— 右键不经过这里（模板挂在 LeftButtonUp 上），所以选区不会被踩没。
+        // 单击就是「选中这张卡片」：无条件收成单选，与资源管理器一致。
+        // 不在单击时直接进入浏览态，双击或按回车才进入。
         _selection.Clear();
         _selection.Add(card.Id);
         _selectionAnchorId = card.Id;
 
         SyncSelection();
-        PreviewCard(card);
+    }
+
+    /// <summary>单击桌面分类或搜索结果里的文件：选中并可在右侧预览内容（双击才打开）。</summary>
+    public void SelectDesktopFile(DesktopFileItemViewModel file, bool preview)
+    {
+        foreach (var entry in DesktopFiles)
+        {
+            entry.IsSelected = ReferenceEquals(entry, file);
+        }
+
+        foreach (var hit in SearchHits.OfType<DesktopFileItemViewModel>())
+        {
+            hit.IsSelected = ReferenceEquals(hit, file);
+        }
+
+        SetFocus(file);
+        if (preview)
+        {
+            PreviewFile(file.Path);
+        }
+    }
+
+    /// <summary>单击「★ 收藏」卡片：选中高亮；如果是文件则顺便在右侧看内容，目录等双击再进。</summary>
+    public void SelectFavorite(FavoriteCardViewModel card, bool previewIfFile)
+    {
+        foreach (var entry in FavoriteCards)
+        {
+            entry.IsSelected = ReferenceEquals(entry, card);
+        }
+
+        SetFocus(card);
+        if (previewIfFile && !Directory.Exists(card.FullPath) && File.Exists(card.FullPath))
+        {
+            PreviewFile(card.FullPath);
+        }
+    }
+
+    /// <summary>单击「此电脑」里的位置卡片：选中高亮，双击或按回车再进入。</summary>
+    public void SelectPlace(PlaceEntry place)
+    {
+        foreach (var entry in Places)
+        {
+            entry.IsSelected = ReferenceEquals(entry, place);
+        }
+
+        SetFocus(place);
     }
 
     /// <summary>Ctrl+A：选中当前视图里能看见的全部卡片。</summary>
@@ -2474,6 +3543,8 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(ShowBatchActionBar));
+        OnPropertyChanged(nameof(BatchSelectionLabel));
         SetStatus(_baseStatus);
     }
 
@@ -2485,7 +3556,10 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             ? $"{text} · 已选 {_selection.Count} 张，右键可批量处理"
             : _rowSelection.Count > 1
                 ? $"{text} · 已选 {_rowSelection.Count} 项，可一次拖出或右键批量处理"
-                : text;
+                // 单选也要说一声：不然单击之后界面上只有一圈高亮，人不知道「现在能按 Ctrl+C 了」。
+                : _rowSelection.Count == 1
+                    ? $"{text} · 已选 1 项 · Ctrl+C 复制，右键更多操作"
+                    : text;
     }
 
     /// <summary>
@@ -2882,6 +3956,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         {
             (AllTabId, $"全部 {_all.Count}"),
             (FavoritesTabId, $"★ 收藏 {_folders.GetFavorites().Count}"),
+            (ThisPcTabId, "此电脑"),
         };
 
         // 常用类型紧跟「全部」：桌面上散落的图片/文档/压缩包是最想一眼找到的，
@@ -2928,7 +4003,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
             GroupMenu.Add(new GroupTab(group.Id, group.Name));
         }
 
-        if (!IsDesktopView && !IsSearchView)
+        if (!IsDesktopView && !IsSearchView && !IsThisPcView)
         {
             SetStatus($"{Tabs.Count} 个视图 · {_all.Count} 个文件夹");
         }
@@ -2965,6 +4040,12 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         if (SelectedTabId == FavoritesTabId)
         {
             ApplyFavoritesFilter(key);
+            return;
+        }
+
+        if (SelectedTabId == ThisPcTabId)
+        {
+            ApplyThisPc();
             return;
         }
 
@@ -3154,6 +4235,102 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         IsDesktopEmpty = DesktopFiles.Count == 0;
         RestoreFocusByPath();
     }
+
+    /// <summary>
+    /// 「此电脑」视图：列本机磁盘 + 桌面/下载/文档这些系统文件夹，点一个就进浏览态。
+    /// 有了这一页，面板不再只管桌面与几个受管目录 —— 任何一块盘都能从这里走进去。
+    /// </summary>
+    private void ApplyThisPc()
+    {
+        Cards.Clear();
+        DesktopFiles.Clear();
+        FavoriteCards.Clear();
+        SearchHits.Clear();
+        IsDesktopEmpty = false;
+        IsFavoritesEmpty = false;
+        IsSearchEmpty = false;
+
+        RefreshPlaces();
+        SetStatus($"{Places.Count} 个位置 · 点一个就走进去");
+        ApplyFocus(null);
+    }
+
+    /// <summary>重读磁盘与系统文件夹列表（工具栏刷新、窗口回到前台时也会调）。</summary>
+    public void RefreshPlaces()
+    {
+        Places.Clear();
+
+        AddPlace("桌面", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        AddPlace("下载", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
+        AddPlace("文档", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        AddPlace("图片", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
+        AddPlace("音乐", Environment.GetFolderPath(Environment.SpecialFolder.MyMusic));
+        AddPlace("视频", Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
+
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                var letter = drive.Name.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!drive.IsReady)
+                {
+                    Places.Add(new PlaceEntry(letter, drive.Name, "未就绪 · 接好后按 F5 刷新", "\uEDA2"));
+                    continue;
+                }
+
+                var label = string.IsNullOrWhiteSpace(drive.VolumeLabel)
+                    ? DriveKind(drive.DriveType)
+                    : drive.VolumeLabel;
+                var detail = $"{DriveKind(drive.DriveType)} · {FileText.Size(drive.AvailableFreeSpace)} 可用，共 {FileText.Size(drive.TotalSize)}";
+                Places.Add(new PlaceEntry($"{label} ({letter})", drive.Name, detail, "\uEDA2"));
+            }
+            catch (Exception ex)
+            {
+                // 光驱空着、网络盘掉线都会在这里抛：跳过这一块，别的盘照常列。
+                _logger.LogDebug(ex, "读取磁盘信息失败 {Drive}", drive.Name);
+            }
+        }
+    }
+
+    /// <summary>「此电脑」里双击或回车打开一个位置：进入浏览态。</summary>
+    public void OpenPlace(PlaceEntry? place)
+    {
+        if (place is null)
+        {
+            return;
+        }
+
+        if (!Directory.Exists(place.Path))
+        {
+            OnNotice($"这个位置现在打不开：{place.Path}", ToastKind.Info);
+            return;
+        }
+
+        SetFocus(place);
+        RaiseNavigating(IsPreviewOpen ? BrowseNavigationDirection.Forward : BrowseNavigationDirection.EnterBrowse);
+        _previewBack.Clear();
+        _previewCard = null;
+        ShowPreview(place.Path);
+    }
+
+    private void AddPlace(string name, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            return;
+        }
+
+        Places.Add(new PlaceEntry(name, path, path, "\uE8B7"));
+    }
+
+    private static string DriveKind(DriveType type) => type switch
+    {
+        DriveType.Fixed => "本地磁盘",
+        DriveType.Removable => "可移动磁盘",
+        DriveType.Network => "网络驱动器",
+        DriveType.CDRom => "光盘",
+        _ => "磁盘",
+    };
 
     // 面板、启动台、全局搜索用同一套匹配规则：在启动台能打「jsq」找到计算器，换个窗口就打不开，
     // 用户只会认为这个搜索坏了。
@@ -3619,6 +4796,7 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         // 收藏刚点亮就点卡片的话它还是 false，目录会被当成文件、预览到上一层去。
         if (Directory.Exists(card.FullPath))
         {
+            RaiseNavigating(IsPreviewOpen ? BrowseNavigationDirection.Forward : BrowseNavigationDirection.EnterBrowse);
             _previewBack.Clear();
             _previewCard = null;
             ShowPreview(card.FullPath);
@@ -3663,7 +4841,36 @@ public sealed partial class FolderManagerViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(CommitCreateEntryCommand))]
     [NotifyPropertyChangedFor(nameof(CreateEntryPreview))]
     [NotifyPropertyChangedFor(nameof(IsCreateEntryVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAnyOverlayVisible))]
     private bool _isCreateEntryOpen;
+
+    /// <summary>是否有任意模态浮层处于打开状态（用于显示半透明遮罩并拦截背景误触）。</summary>
+    public bool IsAnyOverlayVisible => IsRenameVisible || IsNewGroupVisible || IsRenameGroupVisible || IsCreateEntryVisible;
+
+    /// <summary>点击遮罩空白处或按 Esc 时统一关闭当前浮层。</summary>
+    [RelayCommand]
+    private void DismissOverlays()
+    {
+        if (IsRenameVisible)
+        {
+            CancelRename();
+        }
+
+        if (IsNewGroupVisible)
+        {
+            CancelCreateGroup();
+        }
+
+        if (IsRenameGroupVisible)
+        {
+            CancelRenameGroup();
+        }
+
+        if (IsCreateEntryVisible)
+        {
+            CancelCreateEntry();
+        }
+    }
 
     /// <summary>浮层绑的是这个（与其他三个浮层同一套写法）。名字对不上时绑定是静默失败的，
     /// Visibility 会停在默认值 Visible —— 表现就是「一打开面板就挂着新建框，点取消也收不掉」。</summary>
@@ -3901,6 +5108,293 @@ public sealed partial class FolderManagerViewModel : ObservableObject
         string? actionLabel = null,
         Action? action = null)
         => UserNotice?.Invoke(this, new NoticeEventArgs(message, kind, actionLabel, action));
+
+    // ==================== 跨目录拖拽暂存区（Shelf） ====================
+
+    /// <summary>当前视图下的多选数量。</summary>
+    public int MultiSelectionCount => IsPreviewOpen ? _rowSelection.Count : _selection.Count;
+
+    /// <summary>选中 ≥ 2 项时在底部浮出批量操作栏。</summary>
+    public bool ShowBatchActionBar => MultiSelectionCount >= 2;
+
+    /// <summary>批量操作栏左侧文案。</summary>
+    public string BatchSelectionLabel => $"已选 {MultiSelectionCount} 项";
+
+    /// <summary>批量操作栏：全部加入暂存区。</summary>
+    [RelayCommand]
+    private void BatchAddToShelf()
+    {
+        var paths = CurrentCopyPaths();
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        AddToShelf(paths);
+        OnNotice($"已将 {paths.Count} 项加入暂存区", ToastKind.Success);
+    }
+
+    /// <summary>批量操作栏：复制选中项路径。</summary>
+    [RelayCommand]
+    private void BatchCopyPaths()
+    {
+        var paths = CurrentCopyPaths();
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            System.Windows.Clipboard.SetText(string.Join(Environment.NewLine, paths));
+            OnNotice($"已复制 {paths.Count} 条路径", ToastKind.Success);
+        }
+        catch (Exception ex)
+        {
+            OnNotice($"复制路径失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>批量操作栏：复制文件到剪贴板。</summary>
+    [RelayCommand]
+    private void BatchCopyFiles() => CopySelectionToClipboard();
+
+    /// <summary>批量操作栏：移到回收站（仅浏览态）。</summary>
+    [RelayCommand]
+    private void BatchRecycle()
+    {
+        if (IsPreviewOpen)
+        {
+            RequestSelectedRowsRecycle();
+        }
+    }
+
+    /// <summary>批量操作栏：取消多选。</summary>
+    [RelayCommand]
+    private void BatchClearSelection()
+    {
+        if (IsPreviewOpen)
+        {
+            ClearRowSelection();
+        }
+        else
+        {
+            ClearSelection();
+        }
+    }
+
+    /// <summary>暂存区里的文件/文件夹条目。</summary>
+    public ObservableCollection<ShelfEntryViewModel> ShelfItems { get; } = [];
+
+    /// <summary>暂存区里是否有条目。</summary>
+    public bool HasShelfItems => ShelfItems.Count > 0;
+
+    /// <summary>暂存区提示/计数文案。</summary>
+    public string ShelfSummary => ShelfItems.Count == 0
+        ? "暂存区 · 拖文件到这里跨目录暂存，可一次性拖出"
+        : $"暂存区 ({ShelfItems.Count})";
+
+    /// <summary>把一批路径加入暂存区（自动去重）。</summary>
+    public void AddToShelf(IEnumerable<string> paths)
+    {
+        var added = 0;
+        foreach (var raw in paths)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || (!File.Exists(raw) && !Directory.Exists(raw)))
+            {
+                continue;
+            }
+
+            if (ShelfItems.Any(item => SamePath(item.FullPath, raw)))
+            {
+                continue;
+            }
+
+            var name = Path.GetFileName(raw.TrimEnd('\\', '/'));
+            var entry = new ShelfEntryViewModel(string.IsNullOrEmpty(name) ? raw : name, raw);
+            ShelfItems.Add(entry);
+            added++;
+            _ = LoadShelfIconAsync(entry);
+        }
+
+        if (added > 0)
+        {
+            RaiseShelfChanged();
+        }
+    }
+
+    private async Task LoadShelfIconAsync(ShelfEntryViewModel entry)
+    {
+        try
+        {
+            entry.Icon = await _icons.GetIconAsync(entry.FullPath, 20);
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>从暂存区移除单条。</summary>
+    [RelayCommand]
+    private void RemoveFromShelf(ShelfEntryViewModel? item)
+    {
+        if (item is not null && ShelfItems.Remove(item))
+        {
+            RaiseShelfChanged();
+        }
+    }
+
+    /// <summary>清空暂存区。</summary>
+    [RelayCommand]
+    private void ClearShelf()
+    {
+        if (ShelfItems.Count == 0)
+        {
+            return;
+        }
+
+        ShelfItems.Clear();
+        RaiseShelfChanged();
+    }
+
+    /// <summary>把暂存区全部条目复制到当前正在浏览的目录。</summary>
+    [RelayCommand]
+    private async Task CopyShelfToCurrentFolderAsync() => await TransferShelfToCurrentFolderAsync(move: false);
+
+    /// <summary>把暂存区全部条目移动到当前正在浏览的目录。</summary>
+    [RelayCommand]
+    private async Task MoveShelfToCurrentFolderAsync() => await TransferShelfToCurrentFolderAsync(move: true);
+
+    private async Task TransferShelfToCurrentFolderAsync(bool move)
+    {
+        if (!IsPreviewOpen || string.IsNullOrWhiteSpace(_previewPath) || !Directory.Exists(_previewPath) || ShelfItems.Count == 0)
+        {
+            return;
+        }
+
+        var targetDir = _previewPath;
+        var sources = ShelfItems.Select(x => x.FullPath).ToList();
+        var succeeded = 0;
+
+        await Task.Run(() =>
+        {
+            foreach (var src in sources)
+            {
+                try
+                {
+                    if (SamePath(Path.GetDirectoryName(src) ?? string.Empty, targetDir))
+                    {
+                        continue;
+                    }
+
+                    var dest = UniqueDestinationPath(targetDir, Path.GetFileName(src.TrimEnd('\\', '/')));
+                    if (File.Exists(src))
+                    {
+                        if (move)
+                        {
+                            File.Move(src, dest);
+                        }
+                        else
+                        {
+                            File.Copy(src, dest);
+                        }
+
+                        succeeded++;
+                    }
+                    else if (Directory.Exists(src))
+                    {
+                        if (move)
+                        {
+                            Directory.Move(src, dest);
+                        }
+                        else
+                        {
+                            CopyDirectoryRecursive(src, dest);
+                        }
+
+                        succeeded++;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        });
+
+        if (move && succeeded > 0)
+        {
+            ShelfItems.Clear();
+            RaiseShelfChanged();
+        }
+
+        if (succeeded > 0)
+        {
+            ShowPreview(targetDir);
+            OnNotice(move ? $"已移动 {succeeded} 项到当前目录" : $"已复制 {succeeded} 项到当前目录", ToastKind.Success);
+        }
+        else
+        {
+            OnNotice("没有可转移的项目（可能已在当前目录或无权限）", ToastKind.Info);
+        }
+    }
+
+    private static string UniqueDestinationPath(string targetDir, string fileName)
+    {
+        var candidate = Path.Combine(targetDir, fileName);
+        if (!File.Exists(candidate) && !Directory.Exists(candidate))
+        {
+            return candidate;
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        for (var i = 1; i < 1000; i++)
+        {
+            var next = Path.Combine(targetDir, $"{stem} ({i}){ext}");
+            if (!File.Exists(next) && !Directory.Exists(next))
+            {
+                return next;
+            }
+        }
+
+        return Path.Combine(targetDir, $"{stem}_{Guid.NewGuid():N}{ext}");
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)));
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            CopyDirectoryRecursive(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
+        }
+    }
+
+    private void RaiseShelfChanged()
+    {
+        OnPropertyChanged(nameof(HasShelfItems));
+        OnPropertyChanged(nameof(ShelfSummary));
+    }
+}
+
+/// <summary>暂存区里的一条文件/文件夹芯片。</summary>
+public sealed partial class ShelfEntryViewModel : ObservableObject
+{
+    public ShelfEntryViewModel(string name, string fullPath)
+    {
+        Name = name;
+        FullPath = fullPath;
+    }
+
+    public string Name { get; }
+    public string FullPath { get; }
+
+    [ObservableProperty]
+    private System.Windows.Media.Imaging.BitmapSource? _icon;
 }
 
 /// <summary>

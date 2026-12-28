@@ -21,7 +21,10 @@
       不用 AllowsTransparency（分层窗口与 DWM 缩略图合不来），圆角交给 Win11 的 DWM 属性。
     -->
     <Canvas x:Name="Host"
-            MouseLeftButtonUp="OnHostMouseUp"
+            Background="Transparent"
+            PreviewMouseLeftButtonDown="OnHostMouseDown"
+            PreviewMouseLeftButtonUp="OnHostMouseUp"
+            LostMouseCapture="OnHostLostMouseCapture"
             MouseEnter="OnHostMouseEnter"
             MouseLeave="OnHostMouseLeave" />
 </Window>

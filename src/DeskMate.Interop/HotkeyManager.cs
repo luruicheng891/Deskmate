@@ -75,6 +75,9 @@ public static class HotkeyManager
     private static HwndSource? _source;
     private static int _nextId = 0x5000;
 
+    /// <summary>已经有一个窗口接管 WM_HOTKEY（重复 Attach 会注销全部快捷键，先问一句再挂）。</summary>
+    public static bool IsAttached => _source is not null;
+
     /// <summary>把快捷键投递到指定窗口过程。必须由承载托盘的隐藏窗口调用一次。</summary>
     public static void Attach(HwndSource source)
     {

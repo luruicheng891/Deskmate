@@ -50,6 +50,7 @@ public enum MarkdownBlockKind
     Code = 4,
     Divider = 5,
     Paragraph = 6,
+    Table = 7,
 }
 
 /// <summary>

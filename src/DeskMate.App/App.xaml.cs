@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -30,6 +32,13 @@ public partial class App : Application
 {
     private const string SingleInstanceMutexName = "DeskMate.SingleInstance.v1";
     private const string SmokeTestFlag = "--smoke-test";
+    private const string DebugLogFlag = "--debug";
+
+    /// <summary>看门狗模式：<c>--watchdog &lt;父进程ID&gt; &lt;原始自动隐藏 0/1&gt;</c>。</summary>
+    private const string WatchdogFlag = "--watchdog";
+
+    /// <summary>人工排障：还原系统任务栏后直接退出，不建任何窗口。</summary>
+    private const string RestoreSystemFlag = "--restore-system";
     private const long LogFileLimitBytes = 5L * 1024 * 1024;
 
     private Mutex? _instanceLock;
@@ -45,6 +54,17 @@ public partial class App : Application
     // 启动流程里有若干必须等待的 IO，OnStartup 是事件入口，async void 在这里是正当用法。
     protected override async void OnStartup(StartupEventArgs e)
     {
+        // 看门狗 / 手动还原：不占单实例锁、不建窗口，干完就退出。
+        if (TryHandleRecoveryMode(e.Args) is { } recovery)
+        {
+            WellKnownPaths.EnsureDirectories();
+            ConfigureLogging();
+            await recovery;
+            Log.CloseAndFlush();
+            Shutdown();
+            return;
+        }
+
         _instanceLock = new Mutex(true, SingleInstanceMutexName, out var isFirstInstance);
         if (!isFirstInstance)
         {
@@ -57,24 +77,35 @@ public partial class App : Application
         base.OnStartup(e);
 
         WellKnownPaths.EnsureDirectories();
-        ConfigureLogging();
+        ConfigureLogging(verbose: e.Args.Contains(DebugLogFlag) || e.Args.Contains(SmokeTestFlag));
         AttachGlobalExceptionHandlers();
+        MarkStartup("日志已就绪");
 
         // 常驻托盘：关掉设置一类的窗口不能带走整个进程。
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
         _container = BuildContainer();
         Services = _container;
+        MarkStartup("容器已建好");
 
         var config = _container.GetRequiredService<IConfigService>();
         await config.LoadAsync();
+        MarkStartup("配置已载入");
         await _container.GetRequiredService<IUsageService>().LoadAsync();
         _container.GetRequiredService<ThemeService>().ApplyCurrent();
+        MarkStartup("主题已套上");
 
-        // 先建隐藏窗口：热键与 WinEvent 钩子都需要一个有消息泵的 HWND。
-        _container.GetRequiredService<TrayWindow>().Show();
+        // 托盘窗口（含 NotifyIcon 与 11 项右键菜单）与全局快捷键宿主都不在首屏关键路径上：
+        // 前者排到 Dock 出来后的空闲里建；后者的 0×0 宿主由 HotkeyService 在真的注册快捷键时才建
+        // （实测创建一次要 ~200ms 的 WPF Win32 初始化，而 SyncHotkeys 排在 Dock 之后）。
         var shell = _container.GetRequiredService<AppShell>();
         shell.Initialize();
+        MarkStartup("外壳已初始化");
+
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            _container?.GetRequiredService<TrayWindow>().Show();
+        }));
 
         _smokeTest = e.Args.Contains(SmokeTestFlag);
         if (_smokeTest)
@@ -89,7 +120,21 @@ public partial class App : Application
 
         await shell.ShowWelcomeAsync(auto: true);
 
+        MarkStartup("启动完成");
         Log.Information("DeskMate 启动完成，数据目录 {Root}", WellKnownPaths.Root);
+    }
+
+    /// <summary>
+    /// 启动耗时的记号。冷启动一直在 1.5~2s，只看「启动完成」一条分不清钱花在哪一段：
+    /// 每条都带「进程创建后多久」（含 .NET 宿主与 WPF 初始化）与「进 OnStartup 后多久」两个数。
+    /// </summary>
+    private static readonly System.Diagnostics.Stopwatch StartupClock = System.Diagnostics.Stopwatch.StartNew();
+
+    private static void MarkStartup(string phase)
+    {
+        var sinceProcessStart = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+        Log.Debug("启动阶段 {Phase}：进程起 {SinceStart:F0} ms，OnStartup 后 {Elapsed:F0} ms",
+            phase, sinceProcessStart, StartupClock.Elapsed.TotalMilliseconds);
     }
 
     /// <summary>
@@ -199,6 +244,91 @@ public partial class App : Application
         }
 
         cover.SetVisibility(false);
+
+        // 音乐小组件：默认关着，这里直接拉起来验可见性、右下角落位与歌词面板的初始状态；
+        // 不改用户配置里的开关（自检只负责证明窗口本身画得出来）。
+        var mediaWidget = services.GetRequiredService<MediaWidgetWindow>();
+        var mediaVm = services.GetRequiredService<MediaWidgetViewModel>();
+        await ShowAndRecord("音乐小组件", () => mediaWidget.SetVisible(true));
+        for (var tick = 0; tick < 25 && !mediaWidget.HasWallpaperPalette; tick++)
+        {
+            await Task.Delay(100);
+        }
+
+        Log.Information(
+            "音乐小组件配色：{Fill}",
+            mediaWidget.HasWallpaperPalette ? "已按壁纸采样" : "退回主题色（壁纸窗口取不到内容）");
+        mediaWidget.UpdateLayout();
+        if (!mediaWidget.IsVisible)
+        {
+            SmokeFail("音乐小组件打开后不可见");
+        }
+        else
+        {
+            var workArea = SystemParameters.WorkArea;
+
+            // 自检要验「桌面层」，先确保当前没被用户钉住；结束时还原。
+            var wasPinned = mediaVm.IsPinned;
+            if (wasPinned)
+            {
+                mediaVm.TogglePinCommand.Execute(null);
+                await Task.Delay(200);
+            }
+
+            if (mediaWidget.Topmost)
+            {
+                SmokeFail("音乐小组件是置顶窗口：它应该待在桌面层，普通窗口必须能盖住它");
+            }
+
+            if (mediaWidget.Left < workArea.Left - 1
+                || mediaWidget.Top < workArea.Top - 1
+                || mediaWidget.Left + mediaWidget.ActualWidth > workArea.Right + 1
+                || mediaWidget.Top + mediaWidget.ActualHeight > workArea.Bottom + 1)
+            {
+                SmokeFail($"音乐小组件跑到工作区外面：{mediaWidget.Left:F0},{mediaWidget.Top:F0}");
+            }
+
+            if (!mediaVm.HasMedia && !mediaVm.HasLyricLine && !mediaVm.HasHint)
+            {
+                SmokeFail("音乐小组件既没有歌曲信息，也没有任何提示");
+            }
+
+            // 「桌面层」的底线：必须压在壁纸（Progman）上面，否则用户根本看不见它。
+            var widgetHwnd = new System.Windows.Interop.WindowInteropHelper(mediaWidget).Handle;
+            var progman = WindowInterop.FindWindow("Progman");
+            if (widgetHwnd != IntPtr.Zero && progman != IntPtr.Zero && !WindowInterop.IsAbove(widgetHwnd, progman))
+            {
+                SmokeFail("音乐小组件没有浮在壁纸之上");
+            }
+
+            // 图钉：钉住后必须盖在所有窗口之上，再点一次回到桌面层。
+            mediaVm.TogglePinCommand.Execute(null);
+            await Task.Delay(200);
+            if (!mediaWidget.Topmost)
+            {
+                SmokeFail("图钉按下后组件没有置顶");
+            }
+
+            // 正式运行时它压在普通窗口下面，桌面被 IDE 盖住时截不到。这里正好利用刚才的置顶状态取证，
+            // 拍完再取消图钉，恢复桌面层。
+            mediaWidget.UpdateLayout();
+            SaveWindowProof(mediaWidget, "smoke-media-widget.png");
+
+            mediaVm.TogglePinCommand.Execute(null);
+            await Task.Delay(200);
+            if (mediaWidget.Topmost)
+            {
+                SmokeFail("图钉取消后组件仍然是置顶的");
+            }
+
+            if (wasPinned)
+            {
+                mediaVm.TogglePinCommand.Execute(null);
+                await Task.Delay(100);
+            }
+        }
+
+        mediaWidget.SetVisible(false);
 
         var launcher = services.GetRequiredService<LauncherWindow>();
         await ShowAndRecord("启动台", () => launcher.ShowLauncher());
@@ -3010,11 +3140,13 @@ public partial class App : Application
         }
     }
 
-    private static void ConfigureLogging()
+    private static void ConfigureLogging(bool verbose = false)
     {
-        Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .MinimumLevel.Override("Microsoft", LogEventLevel.Information)
+        var config = new LoggerConfiguration();
+        config = verbose ? config.MinimumLevel.Debug() : config.MinimumLevel.Information();
+
+        Log.Logger = config
+            .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
             .Enrich.WithProperty("Application", "DeskMate")
             .WriteTo.Debug()
             .WriteTo.File(
@@ -3026,6 +3158,50 @@ public partial class App : Application
                 shared: true,
                 outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
             .CreateLogger();
+    }
+
+    /// <summary>
+    /// 处理两个「只还原、不起界面」的启动模式，返回要等待的任务；普通启动返回 null。
+    /// <para>
+    /// 看门狗是为了兜住「进程被任务管理器杀掉」这种来不及跑 OnExit 的情况：它只等父进程结束，
+    /// 然后把系统任务栏的区域/显隐/自动隐藏恢复成接管前的样子。父进程正常退出时同样会走到这里，
+    /// 此时各项还原都是幂等的，不会再多改一次。
+    /// </para>
+    /// </summary>
+    private static Task? TryHandleRecoveryMode(string[] args)
+    {
+        if (args.Length > 0 && args[0] == RestoreSystemFlag)
+        {
+            return Task.Run(() =>
+            {
+                var restored = SystemTaskbarRecovery.Restore();
+                Log.Information("--restore-system：{Result}", restored ? "系统任务栏已还原" : "没找到系统任务栏窗口");
+            });
+        }
+
+        if (args.Length < 2 || args[0] != WatchdogFlag || !int.TryParse(args[1], out var parentPid))
+        {
+            return null;
+        }
+
+        var originalAutoHide = args.Length > 2 && args[2] == "1";
+        return Task.Run(async () =>
+        {
+            try
+            {
+                using var parent = Process.GetProcessById(parentPid);
+                await parent.WaitForExitAsync().ConfigureAwait(false);
+            }
+            catch (ArgumentException)
+            {
+                // 父进程已经退掉了（看门狗比它晚一步启动）：直接还原。
+            }
+
+            var restored = SystemTaskbarRecovery.Restore(originalAutoHide);
+            Log.Information(
+                "任务栏看门狗：DeskMate（PID {Pid}）已退出，{Result}（自动隐藏={AutoHide}）",
+                parentPid, restored ? "系统任务栏已还原" : "没找到系统任务栏窗口", originalAutoHide);
+        });
     }
 
     private void AttachGlobalExceptionHandlers()
@@ -3094,6 +3270,8 @@ public partial class App : Application
         services.AddSingleton<IAutoStartService, AutoStartService>();
         services.AddSingleton<IProcessProbeService, ProcessProbeService>();
         services.AddSingleton<IWindowService, WindowService>();
+        services.AddSingleton<IAiPolishService, AiPolishService>();
+        services.AddSingleton<ISystemMonitorService, SystemMonitorService>();
         // 桌面文件归类同样带可选目录参数，必须工厂注册；退出时容器会 Dispose 它，监听器跟着关掉。
         services.AddSingleton<DesktopFileService>(sp => new DesktopFileService(sp.GetRequiredService<ILogger<DesktopFileService>>()));
         services.AddSingleton<IDesktopFileService>(sp => sp.GetRequiredService<DesktopFileService>());
@@ -3113,6 +3291,16 @@ public partial class App : Application
         services.AddSingleton<TrayWindow>();
 
         services.AddSingleton<MediaSmtcWatcher>();
+
+        // 桌面音乐小组件：歌词取词复用 AF-Media-Bar 的实现（LRCLIB 优先、网易云兜底）。
+        services.AddSingleton<DeskMate.Core.Services.Lyrics.LrclibLyricsClient>();
+        services.AddSingleton<DeskMate.Core.Services.Lyrics.NeteaseLyricsClient>();
+        services.AddSingleton<DeskMate.Core.Services.Media.NeteasePlaybackProbe>();
+        services.AddSingleton<MediaWidgetViewModel>();
+        services.AddSingleton<MediaWidgetWindow>();
+        services.AddSingleton<SystemMonitorViewModel>();
+        services.AddSingleton<SystemMonitorWindow>();
+        services.AddSingleton<StickyNoteManager>();
 
         services.AddSingleton<DockViewModel>();
         services.AddSingleton<DockWindow>();

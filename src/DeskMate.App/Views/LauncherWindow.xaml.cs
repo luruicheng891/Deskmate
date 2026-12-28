@@ -60,7 +60,12 @@ public partial class LauncherWindow : Window
         DataContext = viewModel;
 
         _viewModel.AddAppRequested += OnAddAppRequested;
-        _config.ConfigChanged += (_, _) => ApplyBackdrop();
+        _viewModel.LaunchSucceeded += (_, _) => HideLauncher();
+        _viewModel.FocusedRowChanged += OnFocusedRowChanged;
+        // 配置变化（在启动台里把应用加到 Dock、拖滑条都会走到这里）只重算色调层。
+        // 不要重抓毛玻璃底图：窗口已经开着，再抓一次会把面板自己/刚变化的 Dock 一起抓进去，
+        // 用户看到的就是「加了个 Dock 图标，启动台背景突然变了」。
+        _config.ConfigChanged += (_, _) => ApplyTransparency();
         SizeChanged += (_, _) => UpdateColumns();
         Deactivated += OnDeactivated;
 
@@ -238,6 +243,12 @@ public partial class LauncherWindow : Window
         return new Point(Math.Clamp(x, -0.5, 1.5), Math.Clamp(y, -0.5, 1.5));
     }
 
+    private void OnClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Keyword = string.Empty;
+        SearchBox.Focus();
+    }
+
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
@@ -255,9 +266,49 @@ public partial class LauncherWindow : Window
             return;
         }
 
+        if (e.Key == Key.Left)
+        {
+            if (SearchBox.IsKeyboardFocusWithin && SearchBox.Text.Length > 0)
+            {
+                base.OnPreviewKeyDown(e);
+                return;
+            }
+
+            _viewModel.MoveFocus(0, -1);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Right)
+        {
+            if (SearchBox.IsKeyboardFocusWithin && SearchBox.Text.Length > 0)
+            {
+                base.OnPreviewKeyDown(e);
+                return;
+            }
+
+            _viewModel.MoveFocus(0, 1);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Up)
+        {
+            _viewModel.MoveFocus(-1, 0);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Down)
+        {
+            _viewModel.MoveFocus(1, 0);
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.Enter)
         {
-            OpenFirstTile();
+            _viewModel.OpenFocusedTile();
             e.Handled = true;
             return;
         }
@@ -346,13 +397,6 @@ public partial class LauncherWindow : Window
 
         _viewModel.OpenTile(first);
         HideLauncher();
-    }
-
-    /// <summary>背景两件事（改配置时走这条同步路径）：重抓底图当玻璃，再叠一层跟着滑条的色调。</summary>
-    private void ApplyBackdrop()
-    {
-        ApplyFrostedBackdrop(GrabBackdrop(new Rect(Left, Top, Width, Height)));
-        ApplyTransparency();
     }
 
     /// <summary>面板背景跟着 Dock 的透明度滑条走，和 Dock 同一观感。</summary>
@@ -488,6 +532,45 @@ public partial class LauncherWindow : Window
         {
             _viewModel.SetColumns((int)Math.Floor((ActualWidth - ContentHorizontalMargin) / TileCellWidth));
         }
+    }
+
+    private void OnFocusedRowChanged(object? sender, int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= RowsHost.Items.Count)
+        {
+            return;
+        }
+
+        if (RowsHost.ItemContainerGenerator.ContainerFromIndex(rowIndex) is FrameworkElement container)
+        {
+            container.BringIntoView();
+            return;
+        }
+
+        var scroller = FindScrollViewer(RowsHost);
+        if (scroller is not null)
+        {
+            scroller.ScrollToVerticalOffset(rowIndex);
+        }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer)
+            {
+                return viewer;
+            }
+
+            if (FindScrollViewer(child) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
     }
 
     private static AppTileViewModel? ResolveTile(DependencyObject source)

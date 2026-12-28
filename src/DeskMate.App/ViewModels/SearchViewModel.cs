@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -26,6 +28,7 @@ public sealed partial class SearchHitViewModel : ObservableObject
         {
             "app" => "应用",
             "folder" => "文件夹",
+            "command" => "指令",
             _ => "文件",
         };
     }
@@ -41,6 +44,9 @@ public sealed partial class SearchHitViewModel : ObservableObject
 
     /// <summary>类型标签。</summary>
     public string TypeLabel { get; }
+
+    /// <summary>是否为文件/文件夹/应用（系统指令没有真实路径，不显示打开位置/复制路径）。</summary>
+    public bool IsFileLike => Result.Type != "command";
 
     /// <summary>图标来源路径。</summary>
     public string? IconPath => Result.IconPath;
@@ -77,9 +83,23 @@ public sealed partial class SearchViewModel : ObservableObject
     private readonly IAppLauncherService _launcher;
     private readonly IIconService _icons;
     private readonly IUsageService _usage;
+    private readonly IConfigService? _config;
+    private readonly ThemeService? _theme;
     private readonly ILogger<SearchViewModel> _logger;
     private readonly DispatcherTimer _debounce;
     private CancellationTokenSource? _queryCts;
+
+    private sealed record QuickCommandSpec(string Id, string Title, string Subtitle, string[] Keywords);
+
+    private static readonly QuickCommandSpec[] QuickCommands =
+    [
+        new("cmd:lock", "锁屏", "锁定当前 Windows 会话", ["锁屏", "suoping", "sp", "lock"]),
+        new("cmd:screenoff", "熄屏（关闭显示器）", "关闭显示器电源，移动鼠标或按键唤醒", ["熄屏", "关屏", "关闭显示器", "xiping", "xp", "screenoff"]),
+        new("cmd:screenshot", "屏幕截图", "呼出 Windows 截图工具", ["截图", "截屏", "屏幕截图", "jietu", "jt", "screenshot"]),
+        new("cmd:theme", "切换深浅色主题", "在深色模式与浅色模式之间切换", ["切换深浅色", "深浅色", "深色", "浅色", "主题", "theme", "dark", "light"]),
+        new("cmd:recycle", "清空回收站", "清空 Windows 回收站（弹出系统确认）", ["清空回收站", "回收站", "huishouzhan", "hsz", "recycle"]),
+        new("cmd:explorer", "重启资源管理器", "结束并重新启动 explorer.exe", ["重启资源管理器", "资源管理器", "explorer"]),
+    ];
 
     /// <summary>构造搜索视图模型。</summary>
     public SearchViewModel(
@@ -87,12 +107,16 @@ public sealed partial class SearchViewModel : ObservableObject
         IAppLauncherService launcher,
         IIconService icons,
         IUsageService usage,
-        ILogger<SearchViewModel> logger)
+        ILogger<SearchViewModel> logger,
+        IConfigService? config = null,
+        ThemeService? theme = null)
     {
         _search = search;
         _launcher = launcher;
         _icons = icons;
         _usage = usage;
+        _config = config;
+        _theme = theme;
         _logger = logger;
 
         _debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(DebounceMs) };
@@ -111,6 +135,12 @@ public sealed partial class SearchViewModel : ObservableObject
     /// <summary>当前结果。</summary>
     public ObservableCollection<SearchHitViewModel> Results { get; } = new();
 
+    private List<SearchResult> _allHits = [];
+    private static readonly string[] CategoryOrder = ["all", "app", "folder", "file", "command"];
+
+    [ObservableProperty]
+    private string _activeCategory = "all";
+
     [ObservableProperty]
     private string _keyword = string.Empty;
 
@@ -122,7 +152,7 @@ public sealed partial class SearchViewModel : ObservableObject
     private string _hint = DefaultHint;
 
     /// <summary>输入框空着时的提示，也说清了「这里能搜什么」。底部一行还要留给按键说明，两边都得短。</summary>
-    private const string DefaultHint = "应用 / 文件夹 / 桌面文件 / 目录内容，支持拼音";
+    private const string DefaultHint = "应用 / 文件夹 / 文件，输入 > 执行系统指令";
 
     /// <summary>上一次真正查过的词，零结果时的两个兜底动作要用它。</summary>
     private string _lastQuery = string.Empty;
@@ -136,9 +166,53 @@ public sealed partial class SearchViewModel : ObservableObject
     public void PrepareForInput()
     {
         Keyword = string.Empty;
+        ActiveCategory = "all";
+        _allHits.Clear();
         _lastQuery = string.Empty;
         Results.Clear();
         Hint = DefaultHint;
+    }
+
+    /// <summary>切换搜索结果分类过滤。</summary>
+    [RelayCommand]
+    public void SetCategory(string category)
+    {
+        if (string.IsNullOrWhiteSpace(category) || ActiveCategory == category)
+        {
+            return;
+        }
+
+        ActiveCategory = category;
+        ApplyCategoryFilter();
+    }
+
+    /// <summary>Tab 键轮换分类过滤胶囊。</summary>
+    public void CycleCategory()
+    {
+        var idx = Array.IndexOf(CategoryOrder, ActiveCategory);
+        ActiveCategory = CategoryOrder[(idx + 1) % CategoryOrder.Length];
+        ApplyCategoryFilter();
+    }
+
+    private void ApplyCategoryFilter()
+    {
+        var filtered = ActiveCategory == "all"
+            ? _allHits
+            : _allHits.Where(r => string.Equals(r.Type, ActiveCategory, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        Results.Clear();
+        foreach (var result in filtered)
+        {
+            Results.Add(new SearchHitViewModel(this, result));
+        }
+
+        _selectedIndex = 0;
+        ApplySelection();
+        if (_lastQuery.Length > 0)
+        {
+            Hint = filtered.Count == 0 ? $"没有匹配「{_lastQuery}」的结果" : $"{filtered.Count} 个结果";
+            _ = LoadIconsAsync(filtered, _queryCts?.Token ?? CancellationToken.None);
+        }
     }
 
     partial void OnKeywordChanged(string value)
@@ -173,6 +247,27 @@ public sealed partial class SearchViewModel : ObservableObject
         }
 
         IsSearching = true;
+
+        if (key.StartsWith('>'))
+        {
+            var cmdQuery = key[1..].Trim();
+            var cmdResults = MatchQuickCommands(cmdQuery, includeAllWhenEmpty: true);
+            _allHits = cmdResults;
+            _lastQuery = key;
+            ActiveCategory = "all";
+            Results.Clear();
+            foreach (var result in cmdResults)
+            {
+                Results.Add(new SearchHitViewModel(this, result));
+            }
+
+            _selectedIndex = 0;
+            ApplySelection();
+            Hint = cmdResults.Count == 0 ? $"没有匹配「{key}」的指令" : $"{cmdResults.Count} 条系统指令";
+            IsSearching = false;
+            return;
+        }
+
         IReadOnlyList<SearchResult> found;
         try
         {
@@ -192,19 +287,11 @@ public sealed partial class SearchViewModel : ObservableObject
             return;
         }
 
-        Results.Clear();
-        foreach (var result in found)
-        {
-            Results.Add(new SearchHitViewModel(this, result));
-        }
-
+        var quickMatches = MatchQuickCommands(key, includeAllWhenEmpty: false);
+        _allHits = quickMatches.Concat(found).Take(MaxResults).ToList();
         _lastQuery = key;
-        _selectedIndex = 0;
-        ApplySelection();
-        Hint = found.Count == 0 ? $"没有匹配「{key}」的结果" : $"{found.Count} 个结果";
         IsSearching = false;
-
-        await LoadIconsAsync(found, cts.Token);
+        ApplyCategoryFilter();
     }
 
     /// <summary>↑↓ 移动选择。</summary>
@@ -243,6 +330,13 @@ public sealed partial class SearchViewModel : ObservableObject
 
         try
         {
+            if (hit.Result.Type == "command")
+            {
+                _ = ExecuteQuickCommandAsync(hit.Result.Id);
+                CloseRequested?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
             if (hit.Result.Type == "folder")
             {
                 _launcher.OpenInExplorer(hit.Result.Path);
@@ -355,6 +449,95 @@ public sealed partial class SearchViewModel : ObservableObject
             Results[index].IsSelected = index == _selectedIndex;
         }
     }
+
+    private static List<SearchResult> MatchQuickCommands(string query, bool includeAllWhenEmpty)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return includeAllWhenEmpty
+                ? QuickCommands.Select(ToSearchResult).ToList()
+                : [];
+        }
+
+        return QuickCommands
+            .Where(cmd =>
+                cmd.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || cmd.Keywords.Any(k => k.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            .Select(ToSearchResult)
+            .ToList();
+    }
+
+    private static SearchResult ToSearchResult(QuickCommandSpec cmd) => new()
+    {
+        Id = cmd.Id,
+        Title = cmd.Title,
+        Subtitle = cmd.Subtitle,
+        Type = "command",
+        Path = string.Empty,
+        Score = 1000,
+    };
+
+    private async Task ExecuteQuickCommandAsync(string id)
+    {
+        switch (id)
+        {
+            case "cmd:lock":
+                _ = LockWorkStation();
+                break;
+
+            case "cmd:screenoff":
+                _ = PostMessage(new IntPtr(0xFFFF), 0x0112, new IntPtr(0xF170), new IntPtr(2));
+                break;
+
+            case "cmd:screenshot":
+                _launcher.OpenUri("ms-screenclip:");
+                break;
+
+            case "cmd:theme":
+                if (_config is not null && _theme is not null)
+                {
+                    var next = string.Equals(_config.Current.Theme, "Light", StringComparison.OrdinalIgnoreCase)
+                        ? "Dark"
+                        : "Light";
+                    _config.Current.Theme = next;
+                    await _config.SaveAsync();
+                    _theme.Apply(next);
+                    UserNotice?.Invoke(this, new NoticeEventArgs($"已切换为{(next == "Dark" ? "深色" : "浅色")}主题", ToastKind.Success));
+                }
+                break;
+
+            case "cmd:recycle":
+                _ = SHEmptyRecycleBin(IntPtr.Zero, null, 0);
+                break;
+
+            case "cmd:explorer":
+                _ = Task.Run(() =>
+                {
+                    foreach (var proc in Process.GetProcessesByName("explorer"))
+                    {
+                        try
+                        {
+                            proc.Kill();
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+                });
+                break;
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool LockWorkStation();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint SHEmptyRecycleBin(IntPtr hwnd, string? pszRootPath, uint dwFlags);
 
     private async Task LoadIconsAsync(IReadOnlyList<SearchResult> found, CancellationToken token)
     {

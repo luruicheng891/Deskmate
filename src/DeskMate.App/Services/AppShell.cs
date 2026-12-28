@@ -24,7 +24,12 @@ public sealed class AppShell
     private bool _userWantsDock = true;
     private bool _dockWired;
     private bool _noticesWired;
+    private bool _mediaWidgetWired;
+    private bool _sysMonitorWired;
     private string _hotkeySignature = string.Empty;
+
+    /// <summary>屏幕底边那条任务栏空白带的右键接收层；只有自建任务栏生效时才显示。</summary>
+    private TaskbarBandWindow? _taskbarBand;
 
     /// <summary>构造协调器。</summary>
     public AppShell(
@@ -58,6 +63,7 @@ public sealed class AppShell
         _fullscreen.StartWatching();
         _config.ConfigChanged += OnConfigChanged;
         _theme.ApplyCurrent();
+        MarkStartup("全屏检测已起");
 
         // 上一次异常退出（崩溃、被杀进程）可能把原生任务栏留在两种残局里：
         // SW_HIDE（整条看不见）或区域裁剪（中间被裁掉）。这次启动一律兜底还原：
@@ -87,7 +93,9 @@ public sealed class AppShell
         }
 
         WireNotices();
+        MarkStartup("通知已接线");
         ShowDock();
+        MarkStartup("Dock 已显示");
         SyncHotkeys();
         _logger.LogInformation("AppShell 初始化完成");
 
@@ -109,6 +117,12 @@ public sealed class AppShell
     private void WhenIdle(Action work)
         => System.Windows.Application.Current?.Dispatcher.BeginInvoke(
             System.Windows.Threading.DispatcherPriority.ApplicationIdle, work);
+
+    /// <summary>启动阶段计时（Debug 级）：分清「等在哪一段」，不要靠感觉猜。</summary>
+    private static void MarkStartup(string phase)
+        => Serilog.Log.Debug("启动阶段 {Phase}：进程起 {Age:F0} ms",
+            phase,
+            (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds);
 
     /// <summary>
     /// 把各视图模型的 <c>UserNotice</c> 统一接到非模态浮层。
@@ -265,8 +279,27 @@ public sealed class AppShell
         // Dock 上的按钮只发出「要打开什么」的意图，具体呼出由协调器负责，避免 Dock 反向依赖其它窗口。
         if (!_dockWired)
         {
+            var stickyNotes = _services.GetRequiredService<StickyNoteManager>();
+            stickyNotes.OpenSettingsRequested = ShowSettings;
+            stickyNotes.StateChanged += (_, _) => dock.UpdateStickyNoteIndicator(
+                stickyNotes.VisibleCount,
+                stickyNotes.TotalCount,
+                stickyNotes.HasHiddenNotes);
+
             dock.LauncherRequested += (_, _) => ShowLauncher();
             dock.FolderManagerRequested += (_, _) => ShowFolderManager();
+            dock.StickyNoteRequested += (_, _) => _ = stickyNotes.HandleDockClickAsync();
+            dock.StickyNoteNewRequested += (_, _) => _ = stickyNotes.CreateNewNoteAsync();
+            dock.StickyNoteShowAllRequested += (_, _) => _ = stickyNotes.ShowAllAsync(activate: true);
+            dock.StickyNoteHideAllRequested += (_, _) => _ = stickyNotes.HideAllAsync();
+            dock.SettingsRequested += (_, _) => ShowSettings();
+
+            stickyNotes.Initialize();
+            dock.UpdateStickyNoteIndicator(
+                stickyNotes.VisibleCount,
+                stickyNotes.TotalCount,
+                stickyNotes.HasHiddenNotes);
+
             _dockWired = true;
         }
 
@@ -301,6 +334,21 @@ public sealed class AppShell
             Step("Dock");
         }
 
+        if (Existing<MediaWidgetWindow>() is { } mediaWidget)
+        {
+            mediaWidget.CloseFromShell();
+            Step("音乐小组件");
+        }
+
+        if (Existing<SystemMonitorWindow>() is { } sysMonitor)
+        {
+            sysMonitor.CloseFromShell();
+            Step("系统监控");
+        }
+
+        _services.GetService<StickyNoteManager>()?.CloseAllFromShell();
+        Step("桌面便签");
+
         if (Existing<TaskbarCoverWindow>() is { } cover)
         {
             cover.CloseFromShell();
@@ -323,6 +371,13 @@ public sealed class AppShell
 
             bar.Close();
             Step("自建任务栏");
+        }
+
+        if (_taskbarBand is not null)
+        {
+            _taskbarBand.CloseFromShell();
+            _taskbarBand = null;
+            Step("底边带");
         }
 
         // 平时点 X 只是隐藏，退出时必须真关，否则隐藏窗口还占着资源。
@@ -368,6 +423,8 @@ public sealed class AppShell
     private void OnConfigChanged(object? sender, EventArgs e)
     {
         _theme.ApplyCurrent();
+        Existing<MediaWidgetWindow>()?.RefreshThemeFallback();
+        Existing<SystemMonitorWindow>()?.RefreshThemeFallback();
 
         // 设置页改了任何一组快捷键都要重新注册，否则新按键组合不生效。
         SyncHotkeys();
@@ -404,10 +461,30 @@ public sealed class AppShell
         yield return ("搜索", current.Hotkey, ToggleSearch);
         yield return ("启动台", current.LauncherHotkey, ToggleLauncher);
         yield return ("文件夹面板", current.FolderHotkey, ToggleFolderManager);
+        yield return ("当前窗口置顶", current.PinWindowHotkey, ToggleForegroundWindowTopmost);
+    }
+
+    private void ToggleForegroundWindowTopmost()
+    {
+        var hwnd = WindowInterop.GetForeground();
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var pinned = WindowActivator.ToggleTopmost(hwnd);
+        OnNotice(this, new NoticeEventArgs(pinned ? "已将当前窗口置顶" : "已取消当前窗口置顶", ToastKind.Info));
     }
 
     private void RegisterHotkeys(IReadOnlyList<(string Name, string Text, Action Action)> bindings)
     {
+        // 真有快捷键要注册时才建消息宿主（~200ms 的 WPF Win32 初始化）。
+        // 这一步排在 ShowDock 之后，所以就算配了快捷键，Dock 也不会等它。
+        if (bindings.Any(binding => !string.IsNullOrWhiteSpace(binding.Text)))
+        {
+            _services.GetRequiredService<HotkeyService>().EnsureHost();
+        }
+
         _hotkeys.Unregister();
 
         var failures = new List<string>();
@@ -474,11 +551,129 @@ public sealed class AppShell
             _services.GetRequiredService<TaskbarBarWindow>().SetVisible(barActive, keepTray);
         }
 
+        // 系统任务栏被裁成只剩托盘后，原来那条空白带的右键会穿透到桌面。
+        // 用一层透明窗口接住它，菜单见 TaskbarBandWindow（任务管理器 / 设置）。
+        if (barActive)
+        {
+            _taskbarBand ??= new TaskbarBandWindow(
+                ShowSettings,
+                _services.GetRequiredService<ILoggerFactory>().CreateLogger<TaskbarBandWindow>());
+            _taskbarBand.SetVisible(true);
+        }
+        else
+        {
+            _taskbarBand?.SetVisible(false);
+        }
+
+        // 音乐小组件：开关打开就保持窗口存在。桌面层模式本来就压在所有普通窗口下面，
+        // 全屏窗口会自然盖住它；图钉（置顶）是用户的明确选择，不再被全屏状态压回去。
+        // 它只是桌面装饰，第一次创建（XAML + 歌词时钟 + 取封面）排到空闲里做，
+        // 不与 Dock 的首帧抢启动预算；之后的开/关都照旧立刻生效。
+        if (_config.Current.MediaWidgetEnabled)
+        {
+            if (Existing<MediaWidgetWindow>() is { } existingWidget)
+            {
+                existingWidget.SetVisible(true);
+            }
+            else
+            {
+                WhenIdle(() =>
+                {
+                    if (!_config.Current.MediaWidgetEnabled)
+                    {
+                        return;
+                    }
+
+                    if (Existing<MediaWidgetWindow>() is { } widget)
+                    {
+                        widget.SetVisible(true);
+                    }
+                    else
+                    {
+                        var created = _services.GetRequiredService<MediaWidgetWindow>();
+                        WireMediaWidget(created);
+                        created.SetVisible(true);
+                    }
+                });
+            }
+        }
+        else if (Existing<MediaWidgetWindow>() is { } widget)
+        {
+            widget.SetVisible(false);
+        }
+
+        if (_config.Current.SystemMonitorEnabled)
+        {
+            if (Existing<SystemMonitorWindow>() is { } existingMonitor)
+            {
+                existingMonitor.SetVisible(true);
+            }
+            else
+            {
+                WhenIdle(() =>
+                {
+                    if (!_config.Current.SystemMonitorEnabled)
+                    {
+                        return;
+                    }
+
+                    if (Existing<SystemMonitorWindow>() is { } monitor)
+                    {
+                        monitor.SetVisible(true);
+                    }
+                    else
+                    {
+                        var created = _services.GetRequiredService<SystemMonitorWindow>();
+                        WireSystemMonitor(created);
+                        created.SetVisible(true);
+                    }
+                });
+            }
+        }
+        else if (Existing<SystemMonitorWindow>() is { } monitor)
+        {
+            monitor.SetVisible(false);
+        }
+
+        _services.GetService<StickyNoteManager>()?.SyncFromConfig();
+
         // 遮罩与自建任务栏互斥：栏接管了整条底边，遮罩没有存在的意义。
         // 遮罩是独立开关，但同样要在全屏时让路；它自己会判断有没有东西可盖。
         if (_services.GetService<TaskbarCoverWindow>() is { } cover)
         {
             cover.SetVisibility(_config.Current.TaskbarCoverEnabled && !_config.Current.TaskbarBarEnabled && !hiddenByFullscreen);
         }
+    }
+
+    private void WireMediaWidget(MediaWidgetWindow widget)
+    {
+        if (_mediaWidgetWired)
+        {
+            return;
+        }
+
+        _mediaWidgetWired = true;
+        widget.HideRequested += async (_, _) =>
+        {
+            _config.Current.MediaWidgetEnabled = false;
+            await _config.SaveAsync();
+        };
+        widget.SettingsRequested += (_, _) => ShowSettings();
+    }
+
+    private void WireSystemMonitor(SystemMonitorWindow monitor)
+    {
+        if (_sysMonitorWired)
+        {
+            return;
+        }
+
+        _sysMonitorWired = true;
+        monitor.HideRequested += async (_, _) =>
+        {
+            _config.Current.SystemMonitorEnabled = false;
+            await _config.SaveAsync();
+        };
+        monitor.SettingsRequested += (_, _) => ShowSettings();
     }
 }

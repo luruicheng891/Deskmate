@@ -11,6 +11,51 @@ namespace DeskMate.App.ViewModels;
 public record GroupTab(string Id, string Name);
 
 /// <summary>
+/// 「此电脑」里的一个位置：一块磁盘，或桌面 / 下载 / 文档这类系统文件夹。
+/// 单击选中高亮，双击（或按回车）进入浏览态。
+/// </summary>
+public sealed partial class PlaceEntry : ObservableObject, IFocusable
+{
+    /// <summary>构造位置项。</summary>
+    public PlaceEntry(string name, string path, string detail, string glyph)
+    {
+        Name = name;
+        Path = path;
+        Detail = detail;
+        Glyph = glyph;
+    }
+
+    /// <summary>显示名（磁盘是卷标，系统文件夹是「桌面」这类中文名）。</summary>
+    public string Name { get; }
+
+    /// <summary>完整路径，双击进入这一层。</summary>
+    public string Path { get; }
+
+    /// <summary>副标题：磁盘写「可用 / 共」，系统文件夹写完整路径。</summary>
+    public string Detail { get; }
+
+    /// <summary>Segoe MDL2 字形：磁盘与文件夹各一个。</summary>
+    public string Glyph { get; }
+
+    /// <summary>是否被选中。</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
+    /// <summary>键盘焦点是否在这一项上。</summary>
+    [ObservableProperty]
+    private bool _isFocused;
+
+    string IFocusable.FocusPath => Path;
+
+    bool IFocusable.FocusIsDirectory => true;
+
+    string IFocusable.FocusName => Name;
+
+    /// <summary>悬停提示：始终给完整路径，副标题被截断时也能看全。</summary>
+    public string Tip => Path;
+}
+
+/// <summary>
 /// 面包屑上的一段。
 /// </summary>
 /// <param name="Display">显示用的名字（盘符那一段就是「E:\」）。</param>
@@ -147,12 +192,20 @@ public sealed partial class PreviewEntry : ObservableObject, IFocusable
     [RelayCommand]
     public void Recycle() => _owner.RequestEntryRecycle(this);
 
+    /// <summary>右键「永久删除」：不进回收站、不可恢复，窗口会先把后果说清楚再动手。</summary>
+    [RelayCommand]
+    public void DeletePermanently() => _owner.RequestEntryPermanentDelete(this);
+
     /// <summary>换成行级写操作的通用目标（收藏页、桌面分类里的同一份文件走的是同一套命令）。</summary>
     public EntryTarget ToTarget() => new(Path, Name, IsDirectory);
 
     /// <summary>右键「复制路径」。</summary>
     [RelayCommand]
     public void CopyPath() => _owner.CopyPath(this);
+
+    /// <summary>右键「复制」：把文件本身放进剪贴板（多选时连整批），与选中后 Ctrl+C 等价。</summary>
+    [RelayCommand]
+    public void Copy() => _owner.CopyPreviewEntry(this);
 
     /// <summary>右键「打开方式…」。</summary>
     [RelayCommand]
@@ -358,6 +411,10 @@ public sealed partial class FolderCardViewModel : ObservableObject, IFocusable
     [RelayCommand]
     public void CopyPath() => _owner.CopyPath(this);
 
+    /// <summary>右键「加入暂存区」：把当前卡片（或多选卡片）路径加入底部暂存区。</summary>
+    [RelayCommand]
+    public void AddToShelf() => _owner.AddToShelf(_owner.DragPathsFor(this));
+
     /// <summary>右键：路径失效时改指到新的位置。</summary>
     [RelayCommand]
     public void Relocate() => _owner.BeginRelocate(this);
@@ -369,6 +426,13 @@ public sealed partial class FolderCardViewModel : ObservableObject, IFocusable
     /// <summary>点「＋」：在这个目录里新建文件夹或文件（浮层由窗口给）。</summary>
     [RelayCommand]
     public void Create() => _owner.BeginCreateEntry(this);
+
+    /// <summary>
+    /// 右键「移到回收站」：把整个文件夹连同里面的东西放进回收站（之后还能还原），
+    /// 同时把 DeskMate 里这条引用撤掉。窗口会先二次确认。
+    /// </summary>
+    [RelayCommand]
+    public void Recycle() => _owner.RequestEntryRecycle(new EntryTarget(RealPath, DisplayName, true));
 
     /// <summary>右键：移除引用。</summary>
     [RelayCommand]

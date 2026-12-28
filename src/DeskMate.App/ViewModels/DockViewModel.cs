@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DeskMate.App.Services;
 using DeskMate.Core.Interfaces;
 using DeskMate.Core.Models;
+using DeskMate.Core.Services.Media;
 using DeskMate.Interop;
 using Microsoft.Extensions.Logging;
 
@@ -63,6 +64,7 @@ public sealed partial class DockViewModel : ObservableObject
     private readonly IWindowService _windows;
     private readonly IUsageService _usage;
     private readonly MediaSmtcWatcher _media;
+    private readonly NeteasePlaybackProbe _neteaseProbe;
     private readonly ILogger<DockViewModel> _logger;
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _eventDebounceTimer;
@@ -93,6 +95,13 @@ public sealed partial class DockViewModel : ObservableObject
     /// <summary>运行区当前的显示顺序（进程启动时间升序）。</summary>
     private readonly List<string> _runningOrder = new();
 
+    /// <summary>每个 Dock 项最近一次交给系统启动的时间戳（防冷启动建窗前连点多开）。</summary>
+    private readonly Dictionary<string, long> _recentLaunchTicks = new(StringComparer.OrdinalIgnoreCase);
+
+    private const long ColdStartSuppressionMs = 5000;
+    private const long WeixinColdStartSuppressionMs = 15000;
+    private const long ColdStartIndicatorMaxMs = 8000;
+
     /// <summary>音乐控件的稳定 Id：不进配置，每次重建 desired 都插同一个实例。</summary>
     private const string MusicItemId = "widget:music";
 
@@ -102,8 +111,30 @@ public sealed partial class DockViewModel : ObservableObject
     /// <summary>音乐控件是否参与显示；测试里关掉，免得纯排序断言多出一个「音乐」。</summary>
     public bool MusicWidgetEnabled { get; set; } = true;
 
-    /// <summary>封面缓存：键 = 「标题|歌手」，值 = 解码后的位图。</summary>
+    /// <summary>封面缓存：键 = 「标题|歌手」，值 = 解码后的位图（SMTC 缩略图那条路）。</summary>
     private readonly Dictionary<string, BitmapSource> _musicCoverCache;
+
+    /// <summary>元数据封面地址 → 解码后的位图：与桌面小组件同一条路，地址不变就不必重下。</summary>
+    private readonly Dictionary<string, BitmapSource> _musicUrlCoverCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>当前这一次封面下载（切歌就作废，旧图不许盖到新歌上）。</summary>
+    private CancellationTokenSource? _musicCoverCts;
+
+    /// <summary>当前封面属于哪首歌（「标题|歌手」）：下载回来时对不上就丢弃。</summary>
+    private string _musicTrackKey = string.Empty;
+
+    /// <summary>正在下载（或刚下载完）的封面地址：同一张不必每秒重下一遍。</summary>
+    private string _musicCoverUrl = string.Empty;
+
+    /// <summary>最近一次 SMTC 摘要：SMTC 只在变化时发事件，补封面要靠它按秒重试。</summary>
+    private MusicNowPlaying? _musicPlaying;
+
+    /// <summary>
+    /// 补封面的心跳。SMTC 事件先到、网易云内存还没挂上时，地址要晚一秒才读得到，
+    /// 而那时不会再来第二个事件 —— 只靠事件的话这首歌就一直停在 SMTC 的小缩略图上。
+    /// 与小组件每 250ms 对齐现场是同一个用意，这里 1 秒够用。
+    /// </summary>
+    private readonly DispatcherTimer _musicCoverTimer;
 
     /// <summary>没有封面时的默认音符图标，懒生成（要动 UI 对象，得在 UI 线程）。</summary>
     private BitmapSource? _musicPlaceholder;
@@ -117,6 +148,7 @@ public sealed partial class DockViewModel : ObservableObject
         IWindowService windows,
         IUsageService usage,
         MediaSmtcWatcher media,
+        NeteasePlaybackProbe neteaseProbe,
         ILogger<DockViewModel> logger)
     {
         _config = config;
@@ -126,15 +158,29 @@ public sealed partial class DockViewModel : ObservableObject
         _windows = windows;
         _usage = usage;
         _media = media;
+        _neteaseProbe = neteaseProbe;
         _logger = logger;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
         // 音乐控件：SMTC 监听是全局的，Dock 一加载就跟着启动。
+        // 但 WinRT 激活 SMTC 要 100~200ms，首屏没必要等它：先让 Dock 出来，这一轮忙完再起监听。
         _media.NowPlayingChanged += OnMusicChanged;
-        _media.Start();
+        _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            var mediaWatch = System.Diagnostics.Stopwatch.StartNew();
+            _media.Start();
+            _logger.LogDebug("SMTC 启动耗时 {Elapsed} ms", mediaWatch.ElapsedMilliseconds);
+        }));
 
         // 音乐控件的封面缓存：同一首歌的封面字节不变，播放状态来回切不必反复解码。
         _musicCoverCache = new Dictionary<string, BitmapSource>();
+
+        // 封面心跳用 Background：只是补一张图，不该和整条 Dock 的绘制抢线程。
+        _musicCoverTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _musicCoverTimer.Tick += (_, _) => SyncMusicCoverFromMetadata();
 
         // Background 优先级：轮询只是补图标，不该和悬停动画抢渲染。
         _pollTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -152,7 +198,7 @@ public sealed partial class DockViewModel : ObservableObject
         _eventSettleTimer.Tick += OnWindowEventTick;
     }
 
-    /// <summary>Dock 上实际显示的图标：运行区在前、固定区在后。</summary>
+    /// <summary>Dock 上实际显示的图标：音乐控件（如有）、固定区在左、临时运行区在右。</summary>
     public ObservableCollection<DockItemViewModel> Items { get; } = new();
 
     /// <summary>需要用户感知的失败信息（启动不了、路径不存在等）。</summary>
@@ -162,10 +208,36 @@ public sealed partial class DockViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShellMargin))]
     private double _iconSize = AppConfig.DockIconSizeMedium;
 
+    /// <summary>Dock 停靠位置（Bottom / Left / Right）。指示器与悬停缩放锚点跟着它旋转。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShellMargin))]
+    private string _dockPosition = "Bottom";
+
     /// <summary>Dock 是否竖着贴边。分隔线要跟着换方向，所以让 XAML 能绑到它。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShellMargin))]
     private bool _isVertical;
+
+    partial void OnDockPositionChanged(string value)
+    {
+        var vertical = value is "Left" or "Right";
+        if (IsVertical != vertical)
+        {
+            IsVertical = vertical;
+        }
+    }
+
+    partial void OnIsVerticalChanged(bool value)
+    {
+        if (!value && DockPosition is "Left" or "Right")
+        {
+            DockPosition = "Bottom";
+        }
+        else if (value && DockPosition is not ("Left" or "Right"))
+        {
+            DockPosition = "Left";
+        }
+    }
 
     /// <summary>
     /// 外壳（背景条与内容条）的外边距。上边要额外补一段悬停放大的生长量：
@@ -173,20 +245,26 @@ public sealed partial class DockViewModel : ObservableObject
     /// 而窗口按布局尺寸裁内容 —— 头顶只有 14px 余量时，44 以上的图标一放大就被切掉一条。
     /// 竖着贴边时向上生长落在条内（顶多压到上一个图标），不需要额外余量。
     /// </summary>
-    public Thickness ShellMargin => new(8, 8 + HoverHeadroom, 8, 8);
+    public Thickness ShellMargin => DockPosition switch
+    {
+        "Left" => new Thickness(8, 8, 8 + HoverHeadroom, 8),
+        "Right" => new Thickness(8 + HoverHeadroom, 8, 8, 8),
+        _ => new Thickness(8, 8 + HoverHeadroom, 8, 8),
+    };
 
     /// <summary>
-    /// 悬停时图标向上多长出来的那一截（DIP）。窗口按布局尺寸裁内容，
+    /// 悬停时图标向内侧多长出来的那一截（DIP）。窗口按布局尺寸裁内容，
     /// 自检量的就是「图标头顶到窗口上沿」够不够这一段。
     /// </summary>
     public double HoverGrowth => IconSize * (HoverMagnification - 1);
 
-    private double HoverHeadroom => IsVertical ? 0 : Math.Max(0, HoverGrowth - ChromeTopSlack);
+    private double HoverHeadroom => Math.Max(0, HoverGrowth - ChromeTopSlack + 4);
 
     /// <summary>从配置载入固定项，再补齐图标与运行状态。</summary>
     public async Task LoadAsync()
     {
         IconSize = Math.Clamp(_config.Current.DockIconSize, AppConfig.DockIconSizeMin, AppConfig.DockIconSizeMax);
+        DockPosition = _config.Current.DockPosition;
 
         _pinned.Clear();
         foreach (var model in _config.Current.DockItems.OrderBy(item => item.Order))
@@ -206,9 +284,15 @@ public sealed partial class DockViewModel : ObservableObject
         if (wasStopped)
         {
             _pollTimer.Start();
+
+            // 停着的时候封面心跳也一起停了，这里按「还在放的那首」决定要不要接着补。
+            if (_musicPlaying is { } playing && IsNeteaseSource(playing.SourceAppId))
+            {
+                _musicCoverTimer.Start();
+            }
         }
 
-        _windowWatcher.Start(OnWindowsChanged);
+        _windowWatcher.Start(OnWindowsChanged, OnForegroundWindowChanged);
 
         // 停着的那段时间里窗口事件是被丢掉的（见 OnWindowEventTick），不马上补一次的话，
         // 「人背后开了又关的应用」要一直挂到下一个 2 秒轮询才对得上。
@@ -222,6 +306,7 @@ public sealed partial class DockViewModel : ObservableObject
     public void StopRunningPolling()
     {
         _pollTimer.Stop();
+        _musicCoverTimer.Stop();
         _windowWatcher.Stop();
         _eventDebounceTimer.Stop();
         _eventSettleTimer.Stop();
@@ -242,6 +327,15 @@ public sealed partial class DockViewModel : ObservableObject
         // 补刷是后沿式：最后一个事件之后再等一会儿，让刚关的进程有时间真正退出。
         _eventSettleTimer.Stop();
         _eventSettleTimer.Start();
+    }
+
+    /// <summary>前台窗口焦点变了（Alt+Tab / 点击别的窗）：只触发一次轻量的快速状态同步。</summary>
+    private void OnForegroundWindowChanged()
+    {
+        if (!_eventDebounceTimer.IsEnabled)
+        {
+            _eventDebounceTimer.Start();
+        }
     }
 
     private async void OnWindowEventTick(object? sender, EventArgs e)
@@ -443,28 +537,57 @@ public sealed partial class DockViewModel : ObservableObject
         }
 
         var fromClick = Stopwatch.StartNew();
+        var executable = ExecutableOf(item);
         try
         {
-            if (await _windows.SwitchToAsync(ExecutableOf(item)))
+            if (await _windows.SwitchToAsync(executable))
             {
+                item.IsColdStarting = false;
                 // 切回窗口同样是用了一次。只统计「新启动」的话，一天点几十次的微信永远进不了「常用」页。
                 _usage.Record(item.ExecutablePath.ToUpperInvariant());
                 _logger.LogDebug("Dock 点「{Name}」：{Ms:F0} ms 切回它已有的窗口", item.DisplayName, fromClick.Elapsed.TotalMilliseconds);
                 return;
             }
 
-            // 进程在、可见窗口一个没有（缩回托盘）：先把主窗口捞回来试试，别急着开新实例。
-            // 微信 4 这类允许多开的程序，再点一次图标就是第二个登录进程，比什么白框都糟。
-            if (await _windows.RestoreFromTrayAsync(ExecutableOf(item)))
+            // 进程在、可见窗口一个没有（缩回托盘）：优先走托盘唤回（微信 4 向 WxTrayIconMessageWindow
+            // 投递消息或 UIA 点托盘图标），避免先对隐藏的内部窗口 ShowWindow 捞出空白框。
+            // 不再受限于可能尚未刷新的 item.IsRunning 缓存，直接以实时进程探查为准。
+            if (await _windows.SummonFromTrayAsync(executable, item.DisplayName))
             {
+                item.IsRunning = true;
+                item.IsColdStarting = false;
+                item.IsHiddenInTray = false;
+                _usage.Record(item.ExecutablePath.ToUpperInvariant());
+                _logger.LogDebug("Dock 点「{Name}」：{Ms:F0} ms 托盘唤回主窗口", item.DisplayName, fromClick.Elapsed.TotalMilliseconds);
+                return;
+            }
+
+            // 托盘唤回没覆盖到的普通应用再尝试按主窗口句柄恢复（微信 4 已在内部跳过）。
+            if (await _windows.RestoreFromTrayAsync(executable))
+            {
+                item.IsRunning = true;
+                item.IsColdStarting = false;
+                item.IsHiddenInTray = false;
                 _usage.Record(item.ExecutablePath.ToUpperInvariant());
                 _logger.LogDebug("Dock 点「{Name}」：{Ms:F0} ms 从托盘捞回主窗口", item.DisplayName, fromClick.Elapsed.TotalMilliseconds);
                 return;
             }
 
+            if (await IsColdStartingAsync(item.Id, executable))
+            {
+                item.IsRunning = true;
+                item.IsColdStarting = true;
+                item.IsHiddenInTray = false;
+                _logger.LogDebug("Dock 点「{Name}」：进程正在冷启动中，跳过重复拉起", item.DisplayName);
+                return;
+            }
+
             _launcher.Launch(item.TargetPath);
+            _recentLaunchTicks[item.Id] = Environment.TickCount64;
             _usage.Record(item.ExecutablePath.ToUpperInvariant());
             item.IsRunning = true;
+            item.IsColdStarting = !Directory.Exists(item.TargetPath);
+            item.IsHiddenInTray = false;
 
             // 「从 Dock 打开应用慢」这类报告只有这一行能分清责任：这一段是检查与交给 shell 的代价（本机约几毫秒），
             // 剩下的时间全在那个应用自己建窗口上 —— 日志里紧接着的「已启动」「已把新起的…抬到前台」两条能各给一个时刻。
@@ -474,6 +597,69 @@ public sealed partial class DockViewModel : ObservableObject
         {
             _logger.LogError(ex, "从 Dock 启动失败 {Path}", item.TargetPath);
             OnUserNotice($"无法启动「{item.DisplayName}」：{ex.Message}");
+        }
+    }
+
+    /// <summary>鼠标中键点击 Dock 图标：默认新建窗口/新实例，也可配置为关闭窗口。</summary>
+    public async Task MiddleClickItemAsync(string id)
+    {
+        var item = Find(id);
+        if (item is null || item.IsMusicWidget)
+        {
+            return;
+        }
+
+        if (string.Equals(_config.Current.DockMiddleClickAction, "close_windows", StringComparison.OrdinalIgnoreCase)
+            && item.IsRunning)
+        {
+            await CloseAllWindowsAsync(id);
+            return;
+        }
+
+        if (!item.IsValid)
+        {
+            return;
+        }
+
+        try
+        {
+            _launcher.Launch(item.TargetPath);
+            _usage.Record(item.ExecutablePath.ToUpperInvariant());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "中键启动新窗口失败 {Path}", item.TargetPath);
+            OnUserNotice($"无法新建窗口：{ex.Message}");
+        }
+    }
+
+    /// <summary>切换正在运行应用主窗口的置顶状态。</summary>
+    public async Task ToggleTopmostAsync(string id)
+    {
+        var item = Find(id);
+        if (item is null)
+        {
+            return;
+        }
+
+        var pinned = await _windows.ToggleTopmostAsync(ExecutableOf(item));
+        OnUserNotice(
+            pinned ? $"已将「{item.DisplayName}」窗口置顶" : $"已取消「{item.DisplayName}」窗口置顶",
+            ToastKind.Info);
+    }
+
+    /// <summary>将正在运行应用主窗口贴靠到左半屏、右半屏或居中区域。</summary>
+    public async Task SnapWindowAsync(string id, DeskMate.Interop.WindowSnapKind kind)
+    {
+        var item = Find(id);
+        if (item is null)
+        {
+            return;
+        }
+
+        if (!await _windows.SnapAsync(ExecutableOf(item), kind))
+        {
+            OnUserNotice($"「{item.DisplayName}」当前没有可调整布局的可见窗口", ToastKind.Info);
         }
     }
 
@@ -565,6 +751,67 @@ public sealed partial class DockViewModel : ObservableObject
 
     private static string ExecutableOf(DockItemViewModel item)
         => string.IsNullOrEmpty(item.ExecutablePath) ? item.TargetPath : item.ExecutablePath;
+
+    /// <summary>
+    /// 判断是否刚触发过启动且进程已经在跑但还没建出窗口（冷启动中）。
+    /// 微信 4 冷启动加载 Weixin.dll 期间尚无窗口也无托盘窗，此时再点不应拉起第二个进程。
+    /// </summary>
+    private async Task<bool> IsColdStartingAsync(string itemId, string executablePath)
+    {
+        var processName = Path.GetFileNameWithoutExtension(executablePath);
+        if (_recentLaunchTicks.TryGetValue(itemId, out var lastTick)
+            && Environment.TickCount64 - lastTick < ColdStartSuppressionMs)
+        {
+            var runningNames = await _probe.SnapshotRunningNamesAsync();
+            if (_probe.IsRunning(executablePath, runningNames))
+            {
+                return true;
+            }
+        }
+
+        if (!string.Equals(processName, "Weixin", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return await Task.Run(() =>
+        {
+            Process[] processes = [];
+            try
+            {
+                processes = Process.GetProcessesByName("Weixin");
+                var now = DateTime.Now;
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        var ageMs = (now - process.StartTime).TotalMilliseconds;
+                        if (ageMs >= 0 && ageMs < WeixinColdStartSuppressionMs)
+                        {
+                            return true;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // 权限受限或进程刚好退出时忽略这一条。
+                    }
+                }
+
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                foreach (var process in processes)
+                {
+                    process.Dispose();
+                }
+            }
+        });
+    }
 
     // 该取哪一档图标：按悬停放大后的显示尺寸算，物理 DPI 与档位由 IconService 再换算。
     // 下限 96：Dock 图标只有 30px 上下，取大一档让 WPF 做降采样，比贴着显示尺寸取更耐放大与高 DPI。
@@ -804,7 +1051,19 @@ public sealed partial class DockViewModel : ObservableObject
         var names = await _probe.SnapshotRunningNamesAsync();
         foreach (var item in _pinned)
         {
-            item.IsRunning = _probe.IsRunning(ExecutableOf(item), names);
+            var exe = ExecutableOf(item);
+            var running = _probe.IsRunning(exe, names);
+            if (!running)
+            {
+                var rawName = Path.GetFileNameWithoutExtension(exe);
+                var alias = DeskMate.Core.Services.WindowService.ResolveProcessNameAlias(rawName);
+                if (!string.Equals(alias, rawName, StringComparison.OrdinalIgnoreCase))
+                {
+                    running = names.Contains(alias) || names.Contains(alias + ".exe");
+                }
+            }
+
+            item.IsRunning = running;
         }
 
         await SyncRunningSectionAsync();
@@ -880,6 +1139,7 @@ public sealed partial class DockViewModel : ObservableObject
         {
             IconSize = IconSize,
             IsValid = TargetExists(model.TargetPath),
+            ShowNameBadge = ShouldShowNameBadge(model.TargetPath),
         };
 
         item.ExecutablePath = await _probe.ResolveExecutablePathAsync(model.TargetPath);
@@ -910,6 +1170,29 @@ public sealed partial class DockViewModel : ObservableObject
         }
     }
 
+    private static bool ShouldShowNameBadge(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        if (Directory.Exists(path))
+        {
+            return true;
+        }
+
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        var ext = Path.GetExtension(path);
+        return !ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".url", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool TargetExists(string path)
     {
         try
@@ -938,12 +1221,11 @@ public sealed partial class DockViewModel : ObservableObject
     private async Task SyncRunningSectionAsync()
     {
         var apps = await _probe.SnapshotRunningAppsAsync();
-        var pinnedKeys = new HashSet<string>(_pinned.Select(PinnedKey), StringComparer.OrdinalIgnoreCase);
         var nextOrder = new List<string>();
 
         foreach (var app in apps)
         {
-            if (pinnedKeys.Contains(app.ExecutablePath))
+            if (MatchesPinned(app))
             {
                 continue;
             }
@@ -959,7 +1241,14 @@ public sealed partial class DockViewModel : ObservableObject
                 };
 
                 _runningPool[app.ExecutablePath] = item;
+                _logger.LogDebug("运行区新增 {Name}：IconSize={Size}", app.DisplayName, item.IconSize);
             }
+
+            item.IsRunning = true;
+            item.IsColdStarting = false;
+            item.IsHiddenInTray = false;
+            item.WindowCount = app.WindowCount;
+            item.IsForeground = app.IsForeground;
 
             nextOrder.Add(app.ExecutablePath);
         }
@@ -972,50 +1261,239 @@ public sealed partial class DockViewModel : ObservableObject
         _runningOrder.Clear();
         _runningOrder.AddRange(nextOrder);
 
-        MarkTrayHiddenApps(apps);
+        UpdatePinnedVisualStates(apps);
     }
 
     /// <summary>
-    /// 标出「进程在但窗口藏在托盘」的固定项。判据直接用现成的快照，不额外 EnumWindows：
-    /// 快照要的是「有算任务窗口的进程」，缺的就是缩回托盘的那批。
+    /// 同步固定项的前后台聚焦、多窗口数量、冷启动脉冲与托盘缩回状态。
+    /// 判据直接用现成的快照，不额外 EnumWindows。
     /// </summary>
-    private void MarkTrayHiddenApps(IReadOnlyList<RunningApp> apps)
+    private void UpdatePinnedVisualStates(IReadOnlyList<RunningApp> apps)
     {
-        var withWindows = new HashSet<string>(apps.Select(app => app.ExecutablePath), StringComparer.OrdinalIgnoreCase);
+        var now = Environment.TickCount64;
 
         foreach (var item in _pinned)
         {
-            item.IsHiddenInTray = item.IsRunning && !withWindows.Contains(ExecutableOf(item));
+            var path = ExecutableOf(item);
+            var windowCount = 0;
+            var isForeground = false;
+
+            foreach (var app in apps)
+            {
+                if (!AppBelongsToPinnedPath(app, path))
+                {
+                    continue;
+                }
+
+                windowCount += Math.Max(1, app.WindowCount);
+                isForeground |= app.IsForeground;
+            }
+
+            var pulseBudget = string.Equals(Path.GetFileNameWithoutExtension(path), "Weixin", StringComparison.OrdinalIgnoreCase)
+                ? WeixinColdStartSuppressionMs
+                : ColdStartIndicatorMaxMs;
+            var withinPulseWindow = _recentLaunchTicks.TryGetValue(item.Id, out var launchTick)
+                                    && now - launchTick < pulseBudget;
+
+            if (windowCount > 0 || !withinPulseWindow)
+            {
+                item.IsColdStarting = false;
+            }
+            else if (item.IsColdStarting)
+            {
+                // 刚刚点击启动的头几秒：即使底层进程刚创建尚未建窗，也先保持启动中态，避免闪烁后立刻变托盘态。
+                item.IsRunning = true;
+            }
+
+            item.WindowCount = windowCount;
+            item.IsForeground = isForeground;
+            item.IsHiddenInTray = item.IsRunning && windowCount == 0 && !item.IsColdStarting;
         }
     }
 
-    /// <summary>运行区的临时 Id：加前缀保证不可能和配置里的 Guid 撞上。</summary>
     private static string RunningId(string executablePath) => $"running:{executablePath}";
 
-    private static string PinnedKey(DockItemViewModel item) => ExecutableOf(item);
-
-    private List<DockItemViewModel> BuildDesiredOrder()
+    private static readonly HashSet<string> ShellLauncherNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        var pinnedKeys = new HashSet<string>(_pinned.Select(PinnedKey), StringComparer.OrdinalIgnoreCase);
-        var desired = new List<DockItemViewModel>(_pinned.Count + _runningOrder.Count);
+        "explorer", "cmd", "powershell", "pwsh", "conhost", "svchost", "services",
+        "taskhostw", "RuntimeBroker", "ApplicationFrameHost", "dllhost", "msiexec",
+        "rundll32", "dotnet", "python", "node", "java", "javaw",
+    };
 
+    private static readonly Lazy<HashSet<string>> SharedParentDirectories = new(() =>
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var folder in new[]
+        {
+            Environment.SpecialFolder.Windows,
+            Environment.SpecialFolder.System,
+            Environment.SpecialFolder.ProgramFiles,
+            Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.CommonProgramFiles,
+            Environment.SpecialFolder.CommonProgramFilesX86,
+            Environment.SpecialFolder.DesktopDirectory,
+            Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolder.UserProfile,
+        })
+        {
+            var path = Environment.GetFolderPath(folder);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                set.Add(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            }
+        }
+
+        return set;
+    });
+
+    /// <summary>
+    /// 运行中的应用是不是已经有固定项了（支持本身路径匹配，以及同安装目录下派生的辅助子进程，如 Steam → steamwebhelper.exe）。
+    /// </summary>
+    private bool MatchesPinned(RunningApp app)
+    {
+        foreach (var item in _pinned)
+        {
+            if (AppBelongsToPinnedPath(app, ExecutableOf(item)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool AppBelongsToPinnedPath(RunningApp app, string pinnedExecutable)
+    {
+        if (SameApp(app.ExecutablePath, pinnedExecutable))
+        {
+            return true;
+        }
+
+        if (app.AncestorPaths is null || app.AncestorPaths.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var ancestor in app.AncestorPaths)
+        {
+            if (SameApp(ancestor, pinnedExecutable) && IsSameAppHierarchy(ancestor, app.ExecutablePath))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 判断有窗子进程是不是祖先启动器同一套应用下的内部宿主进程（排除系统壳启动器和游戏库目录）。
+    /// </summary>
+    public static bool IsSameAppHierarchy(string ancestorPath, string childPath)
+    {
+        if (string.IsNullOrWhiteSpace(ancestorPath) || string.IsNullOrWhiteSpace(childPath))
+        {
+            return false;
+        }
+
+        var ancestorName = Path.GetFileNameWithoutExtension(ancestorPath);
+        if (ShellLauncherNames.Contains(ancestorName))
+        {
+            return false;
+        }
+
+        var ancestorDir = Path.GetDirectoryName(ancestorPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var childDir = Path.GetDirectoryName(childPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(ancestorDir) || string.IsNullOrWhiteSpace(childDir))
+        {
+            return false;
+        }
+
+        var root = Path.GetPathRoot(ancestorDir)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(ancestorDir, root, StringComparison.OrdinalIgnoreCase)
+            || SharedParentDirectories.Value.Contains(ancestorDir))
+        {
+            return false;
+        }
+
+        // Steam 游戏装在 steamapps 下，应该算独立运行项而不是并进 Steam 启动器本身。
+        if (childDir.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return string.Equals(childDir, ancestorDir, StringComparison.OrdinalIgnoreCase)
+               || childDir.StartsWith(ancestorDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 运行中的应用是不是已经有固定项了。先比完整路径，再退回比 exe 文件名 ——
+    /// Store 应用和「带版本目录」的应用（如 …\.qoder-versions\0.5.14\App.exe）升级后路径会变，
+    /// 只比路径的话固定项旁边会再冒出一个一模一样的运行图标。
+    /// </summary>
+    private bool MatchesPinned(string executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return false;
+        }
+
+        foreach (var item in _pinned)
+        {
+            if (SameApp(ExecutableOf(item), executablePath))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SameApp(string left, string right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+        {
+            return false;
+        }
+
+        if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var leftStem = DeskMate.Core.Services.WindowService.ResolveProcessNameAlias(Path.GetFileNameWithoutExtension(left));
+        var rightStem = DeskMate.Core.Services.WindowService.ResolveProcessNameAlias(Path.GetFileNameWithoutExtension(right));
+        return leftStem.Length > 0
+            && string.Equals(leftStem, rightStem, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private (List<DockItemViewModel> Items, int PinnedStartIndex, bool HasRunningItems) BuildDesiredOrder()
+    {
+        var desired = new List<DockItemViewModel>(_pinned.Count + _runningOrder.Count + 1);
+
+        // 音乐控件：固定占从左往右第一个 Item 槽位（启动台、文件夹按钮之后）。
+        if (MusicWidgetEnabled)
+        {
+            desired.Add(EnsureMusicItem());
+        }
+
+        // 临时运行区在左（紧邻音乐控件）：开着窗口但未固定的应用排在这里。
+        var runningBefore = desired.Count;
         foreach (var key in _runningOrder)
         {
-            if (!pinnedKeys.Contains(key) && _runningPool.TryGetValue(key, out var item))
+            if (!MatchesPinned(key) && _runningPool.TryGetValue(key, out var item))
             {
                 desired.Add(item);
             }
         }
 
+        var hasRunningItems = desired.Count > runningBefore;
+        var pinnedStartIndex = desired.Count;
+
+        // 固定区在右：与运行区之间用一条分隔线隔开。
         desired.AddRange(_pinned);
 
-        // 音乐控件：固定占从左往右第三个格位（启动台、文件夹按钮之后的第一格）。
-        if (MusicWidgetEnabled)
-        {
-            desired.Insert(0, EnsureMusicItem());
-        }
-
-        return desired;
+        return (desired, pinnedStartIndex, hasRunningItems);
     }
 
     /// <summary>
@@ -1024,7 +1502,15 @@ public sealed partial class DockViewModel : ObservableObject
     /// </summary>
     private void RebuildItems()
     {
-        var desired = BuildDesiredOrder();
+        var (desired, pinnedStartIndex, hasRunningItems) = BuildDesiredOrder();
+
+        // 尺寸以这里的一份为准。运行区条目是按 exe 路径缓存的，万一某一条是在 IconSize
+        // 还是默认值（44）的时候建的（实测 FlClash 就是），之后没有任何一步会把它改回来，
+        // 它在 Dock 上就永远比旁边大一圈 —— 用户看到的「打开应用后图标变大、关掉也不缩回」的另一半。
+        foreach (var item in desired)
+        {
+            item.IconSize = IconSize;
+        }
 
         for (var index = 0; index < desired.Count; index++)
         {
@@ -1049,26 +1535,23 @@ public sealed partial class DockViewModel : ObservableObject
             Items.RemoveAt(Items.Count - 1);
         }
 
-        ApplySeparators(RunningSectionLength(desired));
+        ApplySeparators(pinnedStartIndex, hasRunningItems);
     }
 
-    /// <summary>运行区有多长：从头数到第一个固定项为止。</summary>
-    private static int RunningSectionLength(IReadOnlyList<DockItemViewModel> desired)
+    /// <summary>运行区与固定区之间画一条分隔线，放在首个固定项之前。</summary>
+    private void ApplySeparators(int pinnedStartIndex, bool hasRunningItems)
     {
-        var length = 0;
-        while (length < desired.Count && !desired[length].IsPinned)
+        for (var index = 0; index < Items.Count; index++)
         {
-            length++;
+            Items[index].ShowSeparator = hasRunningItems && index == pinnedStartIndex;
         }
-
-        return length;
     }
 
     /// <summary>音乐控件单击：暂停 / 播放切换（命令转发给 SMTC 监听器）。</summary>
     public Task ToggleMusicAsync() => _media.ToggleAsync();
 
     /// <summary>音乐控件滚轮：向上上一首、向下下一首。</summary>
-    public Task SkipMusic(int delta) => delta > 0 ? _media.NextAsync() : _media.PreviousAsync();
+    public Task SkipMusic(int delta) => delta > 0 ? _media.PreviousAsync() : _media.NextAsync();
 
     /// <summary>音乐控件实例：常驻单例，重建 desired 时插回原位，避免闪烁。</summary>
     private DockItemViewModel EnsureMusicItem()
@@ -1090,86 +1573,221 @@ public sealed partial class DockViewModel : ObservableObject
     /// <summary>SMTC 摘要变化（WinRT 线程回调）：调度回 UI 线程再改图标。</summary>
     private void OnMusicChanged(MusicNowPlaying? playing) => _dispatcher.BeginInvoke(() => UpdateMusicItem(playing));
 
-    /// <summary>把「正在播放」刷到音乐控件上：封面优先，没有封面退化成音符。</summary>
+    /// <summary>
+    /// 把「正在播放」刷到音乐控件上：封面优先，没有封面退化成音符。
+    /// <para>
+    /// 封面与桌面小组件走同一条路：网易云的 SMTC 缩略图要等播放器推送，切歌瞬间拿到的还是上一首；
+    /// 内存里的 playingList/fmPlay 带着当下这首歌的专辑封面地址，用 <see cref="CoverDownloader"/>
+    /// 直接下载它，比等 SMTC 推送快得多。SMTC 随后到达的旧图也不会盖回来。
+    /// </para>
+    /// </summary>
     private void UpdateMusicItem(MusicNowPlaying? playing)
     {
         var item = EnsureMusicItem();
+        _musicPlaying = playing;
 
         if (playing is null)
         {
+            CancelMusicCoverLoad();
+            _musicCoverTimer.Stop();
+            _musicTrackKey = string.Empty;
             item.Icon = GetMusicPlaceholder();
             item.MusicTooltip = "音乐控件 · 有播放器放歌时会显示封面\n单击：暂停 / 播放 · 滚轮：上一首 / 下一首";
             return;
         }
 
-        var key = playing.Title + "|" + playing.Artist;
-        if (!_musicCoverCache.TryGetValue(key, out var cover))
+        var title = playing.Title;
+        var artist = playing.Artist;
+        var coverUrl = string.Empty;
+        var usedMemoryTrack = false;
+
+        // 网易云的 SMTC 在切歌后要过一会儿才更新标题/封面；内存里的曲目是当下就变的。
+        if (IsNeteaseSource(playing.SourceAppId) && _neteaseProbe.TryGetNowPlaying(playing.Title, out var memoryTrack))
         {
-            cover = DecodeCover(playing.Cover) ?? GetMusicPlaceholder();
-            _musicCoverCache[key] = cover;
-            if (_musicCoverCache.Count > 32)
+            coverUrl = memoryTrack.CoverUrl;
+            if (!string.IsNullOrWhiteSpace(memoryTrack.Title))
             {
-                // 缓存只用于避免同一首歌反复解码，攒多了直接清空重新解，不值得做 LRU。
-                _musicCoverCache.Clear();
-                _musicCoverCache[key] = cover;
+                usedMemoryTrack = !string.Equals(memoryTrack.Title, playing.Title, StringComparison.Ordinal)
+                                  || !string.Equals(memoryTrack.Artists, playing.Artist, StringComparison.Ordinal);
+                title = memoryTrack.Title;
+                artist = memoryTrack.Artists;
             }
         }
 
-        item.Icon = cover;
-        item.MusicTooltip = $"{(playing.IsPlaying ? "正在播放" : "已暂停")}：{playing.Title}"
-                            + (string.IsNullOrWhiteSpace(playing.Artist) ? string.Empty : $" - {playing.Artist}")
+        var key = title + "|" + artist;
+        _musicTrackKey = key;
+
+        if (coverUrl.Length > 0 && _musicUrlCoverCache.TryGetValue(coverUrl, out var urlCover))
+        {
+            item.Icon = urlCover;
+        }
+        else if (!usedMemoryTrack || coverUrl.Length == 0)
+        {
+            // 内存里已经是新歌、但封面地址还没下来时，先留着旧封面，别拿 SMTC 的上一首缩略图顶上。
+            item.Icon = ResolveSmtcCover(playing, key);
+        }
+
+        item.MusicTooltip = $"{(playing.IsPlaying ? "正在播放" : "已暂停")}：{title}"
+                            + (string.IsNullOrWhiteSpace(artist) ? string.Empty : $" - {artist}")
                             + "\n单击：暂停 / 播放 · 滚轮：上一首 / 下一首";
+
+        if (coverUrl.Length > 0 && !_musicUrlCoverCache.ContainsKey(coverUrl))
+        {
+            StartMusicCoverLoad(coverUrl, key);
+        }
+
+        // 网易云才需要按秒补：别的播放器 SMTC 给的就是当下的封面。
+        if (IsNeteaseSource(playing.SourceAppId))
+        {
+            if (!_musicCoverTimer.IsEnabled)
+            {
+                _musicCoverTimer.Start();
+            }
+        }
+        else
+        {
+            _musicCoverTimer.Stop();
+        }
+
         _logger.LogInformation(
             "音乐控件已更新：{Title}，封面={CoverSource}，缓存数={Count}",
-            playing.Title, cover == _musicPlaceholder ? "音符占位" : "专辑封面", _musicCoverCache.Count);
+            title, coverUrl.Length > 0 ? "元数据地址" : "SMTC 缩略图", _musicUrlCoverCache.Count);
     }
 
-    /// <summary>封面字节解码成位图；失败返回 null，由调用方退化成音符。</summary>
-    private static BitmapSource? DecodeCover(byte[]? bytes)
+    /// <summary>SMTC 缩略图那条路：按「标题|歌手」缓存，同一首歌来回切不必反复解码。</summary>
+    private BitmapSource ResolveSmtcCover(MusicNowPlaying playing, string key)
     {
-        if (bytes is null || bytes.Length == 0)
+        if (_musicCoverCache.TryGetValue(key, out var cached))
         {
-            return null;
+            return cached;
+        }
+
+        var cover = CoverImage.Decode(playing.Cover) ?? GetMusicPlaceholder();
+        _musicCoverCache[key] = cover;
+        if (_musicCoverCache.Count > 32)
+        {
+            // 缓存只用于避免同一首歌反复解码，攒多了直接清空重新解，不值得做 LRU。
+            _musicCoverCache.Clear();
+            _musicCoverCache[key] = cover;
+        }
+
+        return cover;
+    }
+
+    /// <summary>
+    /// 封面心跳：SMTC 事件已把歌报上来，但当时网易云内存还没挂上/还没写新曲目，
+    /// 这里按秒补读一次地址；地址到手就下载，已经下过的直接换上。
+    /// </summary>
+    private void SyncMusicCoverFromMetadata()
+    {
+        if (_musicPlaying is not { } playing || !IsNeteaseSource(playing.SourceAppId))
+        {
+            _musicCoverTimer.Stop();
+            return;
+        }
+
+        if (!_neteaseProbe.TryGetNowPlaying(playing.Title, out var track)
+            || string.IsNullOrWhiteSpace(track.CoverUrl))
+        {
+            return;
+        }
+
+        if (_musicUrlCoverCache.TryGetValue(track.CoverUrl, out var cached))
+        {
+            if (!ReferenceEquals(_musicItem?.Icon, cached))
+            {
+                EnsureMusicItem().Icon = cached;
+            }
+
+            return;
+        }
+
+        // 这张已经在下载路上：等它回来，别每秒重开一遍。
+        if (string.Equals(track.CoverUrl, _musicCoverUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        UpdateMusicItem(playing);
+    }
+
+    /// <summary>下载元数据里的封面地址；回来时已经切歌就丢弃（与小组件同一套守卫）。</summary>
+    private void StartMusicCoverLoad(string url, string trackKey)
+    {
+        CancelMusicCoverLoad();
+        var cts = new CancellationTokenSource();
+        _musicCoverCts = cts;
+        _musicCoverUrl = url;
+
+        _ = Task.Run(async () =>
+        {
+            byte[]? bytes;
+            try
+            {
+                bytes = await CoverDownloader.DownloadAsync(url, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (bytes is null || cts.IsCancellationRequested)
+            {
+                // 下不到就这一首先用 SMTC 的图：地址留在原处，心跳不再每秒重下一次
+                // （小组件也是「一首歌只试一次」，换歌才重新开始）。
+                return;
+            }
+
+            _ = _dispatcher.BeginInvoke(() =>
+            {
+                if (cts.IsCancellationRequested
+                    || !string.Equals(trackKey, _musicTrackKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                var decoded = CoverImage.Decode(bytes);
+                if (decoded is null)
+                {
+                    return;
+                }
+
+                if (_musicUrlCoverCache.Count > 32)
+                {
+                    _musicUrlCoverCache.Clear();
+                }
+
+                _musicUrlCoverCache[url] = decoded;
+                EnsureMusicItem().Icon = decoded;
+                _logger.LogDebug("Dock 封面已由元数据地址更新：{Bytes}B", bytes.Length);
+            });
+        });
+    }
+
+    private void CancelMusicCoverLoad()
+    {
+        var cts = _musicCoverCts;
+        _musicCoverCts = null;
+        _musicCoverUrl = string.Empty;
+        if (cts is null)
+        {
+            return;
         }
 
         try
         {
-            var image = new BitmapImage();
-            using var stream = new MemoryStream(bytes);
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.DecodePixelWidth = 128;
-            image.StreamSource = stream;
-            image.EndInit();
-            image.Freeze();
-            // 封面是满幅方图，应用图标自带透明圆角画布——把封面也裁成同样的圆角，排在一起才协调。
-            return RoundCorners(image);
+            cts.Cancel();
         }
-        catch
+        catch (Exception)
         {
-            return null;
-        }
-    }
-
-    /// <summary>位图四角按 22% 短边比例裁圆，视觉上和 Win11 风格的应用图标一致。</summary>
-    private static BitmapSource RoundCorners(BitmapSource source)
-    {
-        var width = source.PixelWidth;
-        var height = source.PixelHeight;
-        var radius = Math.Min(width, height) * 0.22;
-        var visual = new DrawingVisual();
-        using (var context = visual.RenderOpen())
-        {
-            context.PushClip(new RectangleGeometry(new Rect(0, 0, width, height), radius, radius));
-            context.DrawImage(source, new Rect(0, 0, width, height));
-            context.Pop();
+            // 已经在别处释放过：忽略。
         }
 
-        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        bitmap.Freeze();
-        return bitmap;
+        cts.Dispose();
     }
+
+    private static bool IsNeteaseSource(string sourceAppId)
+        => sourceAppId.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>没有媒体会话时的默认音符图标（48px，随 Dock 图标统一缩放）。</summary>
     private BitmapSource GetMusicPlaceholder()
@@ -1199,15 +1817,6 @@ public sealed partial class DockViewModel : ObservableObject
         bitmap.Freeze();
         _musicPlaceholder = bitmap;
         return bitmap;
-    }
-
-    /// <summary>运行区与固定区之间画一条分隔线，免得「图标自己冒出来」看起来像故障。</summary>
-    private void ApplySeparators(int runningSectionLength)
-    {
-        for (var index = 0; index < Items.Count; index++)
-        {
-            Items[index].ShowSeparator = runningSectionLength > 0 && index == runningSectionLength;
-        }
     }
 
     private async void OnPollTick(object? sender, EventArgs e) => await RunGuardedRefreshAsync();

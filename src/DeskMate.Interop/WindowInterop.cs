@@ -272,6 +272,27 @@ public static class WindowInterop
     }
 
     /// <summary>
+    /// 设置 Win11 沉浸式深/浅色标题栏与圆角偏好，消除深色主题下的白色系统标题栏割裂感。
+    /// </summary>
+    public static void ApplyTitleBarTheme(IntPtr hwnd, bool dark)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var useDark = dark ? 1 : 0;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE (20，旧版 Win10 为 19)
+        if (DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int)) != 0)
+        {
+            _ = DwmSetWindowAttribute(hwnd, 19, ref useDark, sizeof(int));
+        }
+
+        var round = 2; // DWMWCP_ROUND
+        _ = DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+    }
+
+    /// <summary>
     /// 显示/隐藏顶层窗口。隐藏用 SW_HIDE（不渲染、不收输入），恢复用 SW_SHOWNOACTIVATE
     /// （回来但不抢焦点）。返回调用前窗口是否可见。
     /// <para>
@@ -421,10 +442,96 @@ public static class WindowInterop
     }
 
     private const uint GwHwndPrev = 3;
-    private const int MaxZWalk = 64;
+    private const int GwlHwndParent = -8;
+    private const int MaxZWalk = 2048;
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    /// <summary>清除桌面宿主 Owner（切到置顶图钉或关闭前调用）。</summary>
+    public static void ClearDesktopOwner(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (GetWindowLongPtrW(hwnd, GwlHwndParent) != IntPtr.Zero)
+        {
+            _ = SetWindowLongPtrW(hwnd, GwlHwndParent, IntPtr.Zero);
+        }
+    }
+
+    /// <summary>
+    /// 找到承载桌面图标（SHELLDLL_DefView）的顶层窗口（Progman 或 WorkerW）。
+    /// 点击「显示桌面 (Win+D)」时外壳会把该窗口抬到普通窗口之上。
+    /// </summary>
+    public static IntPtr FindDesktopIconHost()
+    {
+        var progman = FindWindowW("Progman", null);
+        if (progman != IntPtr.Zero && FindWindowExW(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+        {
+            return progman;
+        }
+
+        var prev = IntPtr.Zero;
+        for (var i = 0; i < 64; i++)
+        {
+            prev = FindWindowExW(IntPtr.Zero, prev, "WorkerW", null);
+            if (prev == IntPtr.Zero)
+            {
+                break;
+            }
+
+            if (FindWindowExW(prev, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+            {
+                return prev;
+            }
+        }
+
+        return progman;
+    }
+
+    /// <summary>
+    /// 将桌面小组件放到「桌面图标层正上方、所有普通应用窗口下方」：
+    /// 1) 将桌面图标宿主（WorkerW/Progman）设为 Owner（GWLP_HWNDPARENT），由系统原生保证
+    ///    在「显示桌面 (Win+D)」抬起桌面层时自动一起浮在桌面上方、且不盖住普通应用窗口；
+    /// 2) 同步将 Z 序放到桌面宿主正上方兜底。
+    /// </summary>
+    public static void PlaceAboveDesktop(IntPtr hwnd, bool force = false)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var desktop = FindDesktopIconHost();
+        if (desktop == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var currentOwner = GetWindowLongPtrW(hwnd, GwlHwndParent);
+        if (currentOwner != desktop)
+        {
+            _ = SetWindowLongPtrW(hwnd, GwlHwndParent, desktop);
+            force = true;
+        }
+
+        if (!force && !IsAbove(desktop, hwnd))
+        {
+            return;
+        }
+
+        var aboveDesktop = GetWindow(desktop, GwHwndPrev);
+        if (aboveDesktop == hwnd)
+        {
+            return;
+        }
+
+        var insertAfter = aboveDesktop == IntPtr.Zero ? IntPtr.Zero /* HWND_TOP */ : aboveDesktop;
+        SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 
     /// <summary>取鼠标指针的物理像素坐标，Dock 自动隐藏的 5px 热区判定要用。</summary>
     public static bool TryGetCursorPhysicalPosition(out WinPoint position)

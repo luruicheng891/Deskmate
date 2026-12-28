@@ -205,6 +205,64 @@ public class FolderPreviewNavigationTests : IDisposable
         Assert.Empty(_launcher.Opened);
     }
 
+    [Fact]
+    public async Task SingleClickingCard_SelectsOnlyWithoutEnteringBrowse()
+    {
+        await _folders.AddAsync(_root);
+        await _viewModel.LoadAsync();
+        var card = _viewModel.Cards.Single();
+
+        _viewModel.HandleCardClick(card, ctrl: false, shift: false);
+
+        Assert.True(card.IsSelected);
+        Assert.True(card.IsFocused);
+        Assert.False(_viewModel.IsBrowsing);
+        Assert.Empty(_launcher.Launched);
+        Assert.Empty(_launcher.Opened);
+    }
+
+    [Fact]
+    public async Task BrowseNavigation_RaisesExpectedDirectionEvents()
+    {
+        await _folders.AddAsync(_root);
+        await _viewModel.LoadAsync();
+
+        var directions = new List<BrowseNavigationDirection>();
+        _viewModel.BrowseNavigating += (_, dir) => directions.Add(dir);
+
+        _viewModel.Cards.Single().Preview();
+        _viewModel.EnterFolder(Entry("子目录A"));
+        _viewModel.GoUpOneLevel();
+        _viewModel.ClosePreview();
+
+        Assert.Equal(
+            new[]
+            {
+                BrowseNavigationDirection.EnterBrowse,
+                BrowseNavigationDirection.Forward,
+                BrowseNavigationDirection.Back,
+                BrowseNavigationDirection.ExitBrowse,
+            },
+            directions);
+    }
+
+    [Fact]
+    public async Task ActivateFocused_EntersDirectoryAndOpensFile()
+    {
+        await _folders.AddAsync(_root);
+        await _viewModel.LoadAsync();
+        var card = _viewModel.Cards.Single();
+
+        _viewModel.HandleCardClick(card, ctrl: false, shift: false);
+        Assert.True(_viewModel.ActivateFocused(openExternally: false));
+        Assert.True(_viewModel.IsBrowsing);
+
+        var file = Entry("说明.txt");
+        _viewModel.HandleRowClick(file, ctrl: false, shift: false);
+        Assert.True(_viewModel.ActivateFocused(openExternally: false));
+        Assert.Equal(new[] { file.Path }, _launcher.Launched);
+    }
+
     public void Dispose() => _temp.Dispose();
 
     private async Task OpenPreviewAsync()
