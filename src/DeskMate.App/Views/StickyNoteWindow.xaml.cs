@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -39,6 +40,8 @@ public partial class StickyNoteWindow : Window
     private readonly ToastService _toast;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _fontHintTimer;
+    private readonly DispatcherTimer _desktopGuardTimer;
+    private readonly DesktopOrderWatcher _desktopOrder = new();
 
     private bool _placementApplied;
     private bool _loading;
@@ -86,6 +89,49 @@ public partial class StickyNoteWindow : Window
             FontSizeHintText.Visibility = Visibility.Collapsed;
         };
 
+        _desktopGuardTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(250),
+        };
+        _desktopGuardTimer.Tick += (_, _) =>
+        {
+            if (!IsVisible)
+            {
+                return;
+            }
+
+            if (_item.IsPinned)
+            {
+                KeepPinned();
+            }
+            else
+            {
+                EnsureAboveDesktop();
+            }
+        };
+
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                WindowInterop.ApplyToolWindowStyle(hwnd);
+            }
+        };
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible)
+            {
+                _desktopGuardTimer.Stop();
+                _desktopOrder.Stop();
+            }
+            else
+            {
+                ApplyLayer();
+            }
+        };
+
         SizeChanged += OnWindowSizeChanged;
         TodoListHost.ItemsSource = _todoRows;
         LoadFromItem();
@@ -109,6 +155,8 @@ public partial class StickyNoteWindow : Window
         {
             WindowState = WindowState.Normal;
         }
+
+        ApplyLayer();
 
         if (activate)
         {
@@ -147,6 +195,9 @@ public partial class StickyNoteWindow : Window
         _closingFromShell = true;
         _saveTimer.Stop();
         _fontHintTimer.Stop();
+        _desktopGuardTimer.Stop();
+        _desktopOrder.Stop();
+        WindowInterop.ClearDesktopOwner(new WindowInteropHelper(this).Handle);
         _polishCts?.Cancel();
         _polishCts?.Dispose();
         _polishCts = null;
@@ -161,6 +212,9 @@ public partial class StickyNoteWindow : Window
             _closingFromShell = true;
             _saveTimer.Stop();
             _fontHintTimer.Stop();
+            _desktopGuardTimer.Stop();
+            _desktopOrder.Stop();
+            WindowInterop.ClearDesktopOwner(new WindowInteropHelper(this).Handle);
             _polishCts?.Cancel();
             _polishCts?.Dispose();
             _polishCts = null;
@@ -291,10 +345,71 @@ public partial class StickyNoteWindow : Window
 
     private void ApplyPinState()
     {
-        Topmost = _item.IsPinned;
         PinButton.Content = _item.IsPinned ? "\uE840" : "\uE718";
         PinButton.ToolTip = _item.IsPinned ? "已置顶，点击取消置顶" : "置顶显示在所有窗口前方";
         PinButton.SetResourceReference(ForegroundProperty, _item.IsPinned ? "AccentBrush" : "TextSecondaryBrush");
+        ApplyLayer();
+    }
+
+    /// <summary>
+    /// 同步便签的桌面层/置顶层：未置顶时将桌面图标宿主设为 Owner，
+    /// 确保按 Win+D /「显示桌面」回到桌面瞬间便签直接可见，无需再点鼠标。
+    /// </summary>
+    private void ApplyLayer()
+    {
+        if (!IsVisible)
+        {
+            Topmost = _item.IsPinned;
+            return;
+        }
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (_item.IsPinned)
+        {
+            _desktopOrder.Stop();
+            if (hwnd != IntPtr.Zero)
+            {
+                WindowInterop.ClearDesktopOwner(hwnd);
+            }
+
+            Topmost = true;
+            KeepPinned();
+            _desktopGuardTimer.Start();
+            return;
+        }
+
+        Topmost = false;
+        EnsureAboveDesktop();
+        _desktopGuardTimer.Start();
+        _desktopOrder.Start(EnsureAboveDesktop);
+    }
+
+    private void EnsureAboveDesktop()
+    {
+        if (!IsVisible || _item.IsPinned)
+        {
+            return;
+        }
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            WindowInterop.PlaceAboveDesktop(hwnd, force: false);
+        }
+    }
+
+    private void KeepPinned()
+    {
+        if (!IsVisible || !_item.IsPinned)
+        {
+            return;
+        }
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            WindowInterop.SetTopmost(hwnd, true);
+        }
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
