@@ -4,6 +4,8 @@
 
 > 平台：Windows 10 19041+ / Windows 11，x64 · 运行时：.NET 8（安装包自带，无需另装） · 界面：WPF
 
+![DeskMate 桌面全景](docs/screens/hero.png)
+
 ## 它在解决什么
 
 桌面堆满文件夹、常用软件散落各处、开一个文件要在资源管理器里翻三层、顺手记个待办还要找外部笔记。
@@ -17,6 +19,8 @@ DeskMate 把常用入口收拢到底部/侧边 Dock，搭配启动台、双栏�
 - 内置快捷入口：启动台、桌面便签（单击显示/切换，双击新建）、文件夹面板。
 - **点击已运行应用 = 切换或最小化窗口**；悬停图标弹出**实时 DWM 缩略图预览**，支持直接切换或关闭单个窗口（发送 `WM_CLOSE`，不强杀进程）。
 - 支持自动隐藏、贴边停靠、全屏应用自动让路。
+
+![Dock 实时窗口缩略图预览](docs/screens/dock-preview.png)
 
 ### 启动台
 
@@ -32,11 +36,19 @@ DeskMate 把常用入口收拢到底部/侧边 Dock，搭配启动台、双栏�
 - 文本 / 代码、Markdown、图片、PDF（`Windows.Data.Pdf` 高 DPI 渲染）、ZIP 目录列表、Office（`.docx` / `.xlsx` / `.pptx`）。
 - 按住空格可弹出独立大图预览窗口（QuickLook 手感），松手收起。
 
+| PDF 高清就地预览 | 文本 / 代码就地预览 |
+| :---: | :---: |
+| ![PDF 就地预览](docs/screens/folder-pdf-preview.png) | ![文本就地预览](docs/screens/folder-text-preview.png) |
+
 ### 桌面便签（多便签 · AI 润色 · 分级待办）
 
 - 支持多张便签同时存在、5 色主题切换、置顶、Ctrl + 滚轮缩放字号、左下/右下双角自由缩放。
 - **分级待办模式**：一键切换待办视图，支持高（红）/ 中（橙）/ 低（蓝）优先级自动排序、双击行内编辑、完成勾选划线。
 - **AI 润色（可选）**：兼容 OpenAI 协议（内置 DeepSeek / OpenAI / 硅基流动 / 本地 Ollama 预设），支持润色、精简、整理待办、扩写与一键撤销。API Key 使用 Windows DPAPI 加密存储，导出配置时自动剔除。
+
+| 便签正文与 AI 润色 | 分级待办模式 |
+| :---: | :---: |
+| ![便签正文模式](docs/screens/sticky-note.png) | ![便签分级待办模式](docs/screens/sticky-todo.png) |
 
 ### 桌面小组件
 
